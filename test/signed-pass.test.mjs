@@ -561,7 +561,7 @@ function driven(t, over = {}) {
     [OWNER, { live: true, epoch: EPOCH_A }],
     [COLLEAGUE, { live: true, epoch: EPOCH_B }],
   ]);
-  const h = { states: "ok", keys: "ok", answer: null, keyCalls: 0 };
+  const h = { states: "ok", keys: "ok", answer: null, keyCalls: 0, statesDelay: 0, asked: [] };
   const statementFor = (sub, { kid = "k1", claims = people.get(sub) ?? { live: false } } = {}) => {
     const iat = Math.floor(clock / 1000);
     const body =
@@ -591,26 +591,28 @@ function driven(t, over = {}) {
       if (h.keys === "down") return new Response("", { status: 503 });
       return json({ keys: [{ ...ec.publicKey.export({ format: "jwk" }), kid: "k1", use: "sig" }] });
     }
-    if (h.states === "down") return new Response("", { status: 503 });
     const subs = u.searchParams.get("subs").split(",");
+    h.asked.push({ at: clock, subs });
+    // A slow issuer answers after statesDelay ms of the test's clock, unless the check gives up first.
+    if (h.statesDelay)
+      await new Promise((resolve, reject) => {
+        setTimer(resolve, h.statesDelay);
+        init.signal.addEventListener("abort", () => reject(new Error("aborted")));
+      });
+    if (h.states === "down") return new Response("", { status: 503 });
     return json(h.answer ? h.answer(subs) : subs.map((sub) => statementFor(sub)));
   };
+  function setTimer(fn, ms) {
+    const tm = { fn, at: clock + ms };
+    timers.add(tm);
+    return tm;
+  }
   const settle = async () => {
     for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
   };
   const state = createSubjectState(
     { issuer: issuerUrl, client: CLIENT, env: ENV, key: KEY, ...over },
-    {
-      fetchImpl,
-      now: () => clock,
-      setTimer: (fn, ms) => {
-        const tm = { fn, at: clock + ms };
-        timers.add(tm);
-        return tm;
-      },
-      clearTimer: (tm) => timers.delete(tm),
-      log() {},
-    },
+    { fetchImpl, now: () => clock, setTimer, clearTimer: (tm) => timers.delete(tm), log() {} },
   );
   t.after(() => state.close());
   return {
@@ -621,6 +623,7 @@ function driven(t, over = {}) {
     tick: (ms) => {
       clock += ms;
     },
+    now: () => clock,
     // Move the clock by ms, firing each timer that falls due on the way, in order.
     async advance(ms) {
       const until = clock + ms;
@@ -771,5 +774,87 @@ test("a statement whose key can't be fetched leaves only the sub it names unansw
     await d.state.check(COLLEAGUE, EPOCH_B),
     { ok: true, stale: true },
     "only the colleague, whose statement couldn't be checked, wasn't answered",
+  );
+});
+
+const person = (i) => "q" + String(i).padStart(23, "0");
+
+test("checks that arrive while an ask is under way share ONE next ask, so a hanging issuer costs each of them at most two timeouts", async (t) => {
+  const d = driven(t);
+  d.h.statesDelay = 60000; // never answers within the check's own 10 s limit
+  const start = d.now();
+  const done = [0, 1, 2, 3, 4].map((i) =>
+    d.state.check(person(i), EPOCH_A).then((v) => ({ s: (d.now() - start) / 1000, v })),
+  );
+  await d.advance(60000);
+  const out = await Promise.all(done);
+  assert.deepEqual(
+    out.map((o) => o.v.reason),
+    Array(5).fill("session unavailable"),
+  );
+  assert.deepEqual(
+    out.map((o) => o.s),
+    [10, 20, 20, 20, 20],
+    "the first ask times out at 10 s; the four that waited share the next",
+  );
+  assert.deepEqual(
+    d.h.asked.map((a) => a.subs.length),
+    [1, 4],
+  );
+});
+
+test("a stream owner due a poll rides every ask, so a signed-out owner's stream ends while other people keep a slow issuer busy", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  const closed = [];
+  d.state.register(OWNER, EPOCH_A, (why) => closed.push({ s: d.now(), code: why.code }));
+  const start = d.now();
+  d.people.set(OWNER, { live: false });
+  d.h.statesDelay = 3000;
+  // Three other people, a request each every 250 ms, for up to 60 s.
+  for (let step = 0; step < 240 && !closed.length; step++) {
+    for (let i = 0; i < 3; i++) d.state.check(person(i), EPOCH_A);
+    await d.advance(250);
+  }
+  assert.equal(closed.length, 1, "the owner's stream ended");
+  assert.equal(closed[0].code, SIGNED_OUT.code);
+  assert.ok(
+    closed[0].s - start <= 15000,
+    `ended ${(closed[0].s - start) / 1000} s after the sign-out (measured 9 s)`,
+  );
+  const ownerAsked = d.h.asked.filter((a) => a.subs.includes(OWNER)).map((a) => a.at - start);
+  assert.ok(ownerAsked.length >= 2 && ownerAsked[1] >= 5000, "asked again once due, not before");
+});
+
+test("many checks waiting on one ask: the shared next ask keeps the 64-sub request limit", async (t) => {
+  const d = driven(t);
+  d.h.statesDelay = 2000;
+  const first = d.state.check(person(0), EPOCH_A);
+  const waiting = Array.from({ length: 70 }, (_, i) => d.state.check(person(i + 1), EPOCH_A));
+  await d.advance(10000);
+  // Within 10 s: one ask, then ONE shared next ask, split at the 64-sub limit (not one ask per waiting person).
+  assert.deepEqual(
+    d.h.asked.map((a) => a.subs.length),
+    [1, 64, 6],
+  );
+  await first;
+  const out = await Promise.all(waiting);
+  assert.ok(out.every((v) => v.ok === false && v.reason === "session ended"));
+});
+
+test("the shared next ask keeps each person's own window: someone the last ask just covered isn't asked again", async (t) => {
+  const d = driven(t);
+  d.h.statesDelay = 2000;
+  const a = d.state.check(OWNER, EPOCH_A);
+  await d.advance(500);
+  const again = d.state.check(OWNER, EPOCH_A); // arrives during the ask that covers it
+  const other = d.state.check(COLLEAGUE, EPOCH_B);
+  await d.advance(5000);
+  assert.deepEqual(await a, { ok: true });
+  assert.deepEqual(await again, { ok: true });
+  assert.deepEqual(await other, { ok: true });
+  assert.deepEqual(
+    d.h.asked.map((x) => x.subs),
+    [[OWNER], [COLLEAGUE]],
   );
 });
