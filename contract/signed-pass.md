@@ -11,7 +11,9 @@ exactly what this document describes.
 
 ## Configuration
 
-Everything comes from the operator, never from a request or a token.
+Everything comes from the operator, never from a request or a token. `createPassVerifier({ issuer, aud, jwksUrl })` and
+`createSubjectState({ issuer, client, env, key, subject, statesUrl, keysUrl }, { persistFile })` take these; `persistFile` is the one
+setting in the second argument, beside the test-only transport and timers.
 
 | Input | Used by | What it is |
 |---|---|---|
@@ -20,9 +22,21 @@ Everything comes from the operator, never from a request or a token.
 | `jwksUrl` | verifier | The `https` URL of the issuer's keys (a JWKS of P-256 keys). |
 | `client`, `env` | session check | This Studio's client id and environment name; a statement's `aud` and `env` must equal them. |
 | `key` | session check | This Studio's state-read key: an opaque secret sent as a Bearer to the states URL. `readStateKey(file)` reads it from the Studio user's own 0600 regular file. |
-| `subject` | session check | A `RegExp` of the subject ids this issuer mints. Default: any well-formed sub. Only matching subs are ever asked about. |
+| `subject` | session check | A `RegExp` (without the `g` or `y` flag) of the subject ids this issuer mints. Default: any well-formed sub. Only matching subs are ever asked about. |
 | `statesUrl`, `keysUrl` | session check | Default `<issuer>/api/session/states` and `<issuer>/oidc/jwks`. |
-| `persistFile` | session check | Optional: an absolute path. See "Restarts during an outage". |
+
+## Wiring it safely
+
+Verifying the pass alone is not enough: a pass lives up to 8 hours, and only the session check makes a sign-out or a removal take
+effect before then. On every request:
+
+1. Read the pass with `passFrom(headers)` and `verify` it. Refuse unless `ok`.
+2. `check(v.sub, v.session)` on the session state for `v.aud`. Refuse unless `ok` (`stale: true` is still admitted).
+3. For a WebSocket or stream, `register(v.sub, v.session, onClose)`, close with the code it gives, and end it yourself with
+   `EXPIRED` (4001) at `v.exp`.
+
+A Studio with several client ids (`aud` as a list) keeps **one session state per client**, keyed on the verified `v.aud`: a statement's
+`aud` must equal the state's `client`.
 
 ## The pass
 

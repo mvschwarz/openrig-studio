@@ -13,7 +13,7 @@ import {
   PASS_HEADER,
   PASS_TYP,
 } from "../lib/signed-pass/verifier.mjs";
-import { createSubjectState, STATE_TYP } from "../lib/signed-pass/subject-state.mjs";
+import { createSubjectState, readStateKey, STATE_TYP } from "../lib/signed-pass/subject-state.mjs";
 import { EXPIRED, SIGNED_OUT, SESSION_UNKNOWN, RENEWED } from "../lib/signed-pass/streams.mjs";
 import { EXPIRED_CODE, EXPIRED_REASON } from "../tools/desktop.mjs";
 
@@ -45,7 +45,8 @@ async function issuer(t, { statesPath = "/api/session/states", keysPath = "/oidc
     [COLLEAGUE, { live: true, epoch: EPOCH_B }],
   ]);
   const calls = { states: 0, subs: [], auth: null };
-  let down = false;
+  let down = false,
+    tamper = null;
   const server = http.createServer((req, res) => {
     if (down) {
       res.writeHead(503);
@@ -69,18 +70,19 @@ async function issuer(t, { statesPath = "/api/session/states", keysPath = "/oidc
         JSON.stringify(
           subs.map((sub) => {
             const p = people.get(sub);
-            return sign(
-              { alg: "ES256", typ: STATE_TYP, kid: "k1" },
-              {
-                iss: url,
-                aud: u.searchParams.get("client"),
-                env: ENV,
-                sub,
-                iat,
-                exp: iat + 60,
-                ...(p?.live ? { live: true, epoch: p.epoch } : { live: false }),
-              },
-            );
+            const header = { alg: "ES256", typ: STATE_TYP, kid: "k1" };
+            const claims = {
+              iss: url,
+              aud: u.searchParams.get("client"),
+              env: ENV,
+              sub,
+              iat,
+              exp: iat + 60,
+              ...(p?.live ? { live: true, epoch: p.epoch } : { live: false }),
+            };
+            // A test can change one statement (its header, claims or signing key) to prove a check refuses it.
+            const t = tamper ? tamper({ header, claims }) : {};
+            return sign(t.header ?? header, t.claims ?? claims, t.key);
           }),
         ),
       );
@@ -120,6 +122,9 @@ async function issuer(t, { statesPath = "/api/session/states", keysPath = "/oidc
     calls,
     pass,
     sign,
+    setTamper: (fn) => {
+      tamper = fn;
+    },
     setDown: (v) => {
       down = v;
     },
@@ -320,4 +325,226 @@ test("the stream codes: one set, the same expiry as the Desktop tunnel's", () =>
   );
   assert.equal(EXPIRED.code, EXPIRED_CODE);
   assert.equal(EXPIRED.reason, EXPIRED_REASON);
+});
+
+test("every statement check refuses a statement that fails it: the person is unconfirmed, never admitted", async (t) => {
+  const iss = await issuer(t);
+  const other = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const cases = [
+    ["another key's signature", () => ({ key: other.privateKey })],
+    ["another typ", ({ header }) => ({ header: { ...header, typ: "JWT" } })],
+    ["another alg", ({ header }) => ({ header: { ...header, alg: "ES384" } })],
+    ["crit", ({ header }) => ({ header: { ...header, crit: ["x"] } })],
+    [
+      "another issuer",
+      ({ claims }) => ({ claims: { ...claims, iss: "https://elsewhere.example.invalid" } }),
+    ],
+    ["another client", ({ claims }) => ({ claims: { ...claims, aud: "other-client" } })],
+    ["another environment", ({ claims }) => ({ claims: { ...claims, env: "prod" } })],
+    ["a sub nobody asked about", ({ claims }) => ({ claims: { ...claims, sub: COLLEAGUE } })],
+    [
+      "a lifetime other than 60 s",
+      ({ claims }) => ({ claims: { ...claims, exp: claims.iat + 120 } }),
+    ],
+    [
+      "expired",
+      ({ claims }) => ({ claims: { ...claims, iat: claims.iat - 120, exp: claims.iat - 60 } }),
+    ],
+    [
+      "issued in the future",
+      ({ claims }) => ({ claims: { ...claims, iat: claims.iat + 600, exp: claims.iat + 660 } }),
+    ],
+    [
+      "live without an epoch",
+      ({ claims }) => ({ claims: { ...claims, live: true, epoch: undefined } }),
+    ],
+    [
+      "not live but with an epoch",
+      ({ claims }) => ({ claims: { ...claims, live: false, epoch: EPOCH_A } }),
+    ],
+  ];
+  for (const [label, fn] of cases) {
+    iss.setTamper(fn);
+    const s = stateFor(iss);
+    const r = await s.check(OWNER, EPOCH_A);
+    assert.equal(r.ok, false, label);
+    assert.equal(r.reason, "session unavailable", `${label}: ${JSON.stringify(r)}`);
+    s.close();
+  }
+  iss.setTamper(null);
+  const control = stateFor(iss);
+  assert.deepEqual(
+    await control.check(OWNER, EPOCH_A),
+    { ok: true },
+    "the control: the untouched statement admits",
+  );
+  control.close();
+});
+
+test("the persist file's guards: only the Studio user's own private file, for this issuer, client and environment, with fresh, well-formed records", async (t) => {
+  const iss = await issuer(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "signed-pass-guards-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  iss.setDown(true);
+  const now = Date.now();
+  const rec = (over = {}) => ({ sub: OWNER, epoch: EPOCH_A, at: now - 30000, ...over });
+  const file = (name, body, mode = 0o600) => {
+    const f = path.join(dir, name);
+    fs.writeFileSync(f, typeof body === "string" ? body : JSON.stringify(body), { mode });
+    fs.chmodSync(f, mode);
+    return f;
+  };
+  const doc = (over = {}, records = [rec()]) => ({
+    issuer: iss.url,
+    client: CLIENT,
+    env: ENV,
+    subjects: records,
+    ...over,
+  });
+  const refused = [
+    ["world-readable", file("open.json", doc(), 0o644)],
+    ["group-readable", file("group.json", doc(), 0o640)],
+    ["another issuer", file("iss.json", doc({ issuer: "https://elsewhere.example.invalid" }))],
+    ["another client", file("client.json", doc({ client: "other-client" }))],
+    ["another environment", file("env.json", doc({ env: "prod" }))],
+    ["older than a pass can live", file("old.json", doc({}, [rec({ at: now - 9 * 3600 * 1000 })]))],
+    ["from the future", file("future.json", doc({}, [rec({ at: now + 3600000 })]))],
+    ["a sub the issuer doesn't mint", file("sub.json", doc({}, [rec({ sub: "x" })]))],
+    ["a bad epoch", file("epoch.json", doc({}, [rec({ epoch: "short" })]))],
+    ["not JSON", file("junk.json", "{")],
+  ];
+  const real = file("real.json", doc());
+  const link = path.join(dir, "link.json");
+  fs.symlinkSync(real, link);
+  refused.push(["a link", link]);
+  for (const [label, f] of refused) {
+    const s = stateFor(iss, { subject: /^p[0-9a-f]{23}$/ }, { persistFile: f });
+    assert.deepEqual(
+      await s.check(OWNER, EPOCH_A),
+      { ok: false, reason: "session unavailable" },
+      label,
+    );
+    s.close();
+  }
+  const good = stateFor(iss, { subject: /^p[0-9a-f]{23}$/ }, { persistFile: real });
+  assert.deepEqual(
+    await good.check(OWNER, EPOCH_A),
+    { ok: true, stale: true },
+    "the control: the same record carries over",
+  );
+  good.close();
+});
+
+test("a seed never outranks the issuer: a forged future statement time in the file can't hold off a sign-out", async (t) => {
+  const iss = await issuer(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "signed-pass-iat-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const f = path.join(dir, "sessions.json");
+  const forged = {
+    sub: OWNER,
+    epoch: EPOCH_A,
+    iat: nowS() + 10 * 365 * 86400,
+    at: Date.now() - 30000,
+  };
+  fs.writeFileSync(
+    f,
+    JSON.stringify({ issuer: iss.url, client: CLIENT, env: ENV, subjects: [forged] }),
+    { mode: 0o600 },
+  );
+  iss.people.set(OWNER, { live: false });
+  const s = stateFor(iss, {}, { persistFile: f });
+  assert.deepEqual(
+    await s.check(OWNER, EPOCH_A),
+    { ok: false, reason: "session ended" },
+    "the issuer's sign-out wins",
+  );
+  s.close();
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(f, "utf8")).subjects,
+    [],
+    "and the file forgets the person, with no iat written back",
+  );
+});
+
+test("saving: a carried seed keeps its own confirmation time; a sub the issuer left out is dropped", async (t) => {
+  const iss = await issuer(t);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "signed-pass-save-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const f = path.join(dir, "sessions.json");
+  const a = stateFor(iss, {}, { persistFile: f });
+  await a.check(OWNER, EPOCH_A);
+  await a.check(COLLEAGUE, EPOCH_B);
+  a.close();
+  const first = JSON.parse(fs.readFileSync(f, "utf8")).subjects;
+  const ownerAt = first.find((r) => r.sub === OWNER).at;
+  assert.deepEqual(
+    Object.keys(first[0]).sort(),
+    ["at", "epoch", "sub"],
+    "no statement time is saved",
+  );
+  iss.setDown(true);
+  await new Promise((r) => setTimeout(r, 20));
+  const b = stateFor(iss, {}, { persistFile: f });
+  await b.check(OWNER, EPOCH_A);
+  b.close();
+  assert.equal(
+    JSON.parse(fs.readFileSync(f, "utf8")).subjects.find((r) => r.sub === OWNER).at,
+    ownerAt,
+    "a restart during the outage keeps when the issuer last confirmed, not now",
+  );
+  iss.setDown(false);
+  iss.setTamper(({ claims }) =>
+    claims.sub === COLLEAGUE ? { claims: { ...claims, env: "prod" } } : {},
+  );
+  const c = stateFor(iss, {}, { persistFile: f });
+  await c.check(OWNER, EPOCH_A);
+  await c.check(COLLEAGUE, EPOCH_B);
+  c.close();
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(f, "utf8")).subjects.map((r) => r.sub),
+    [OWNER],
+    "the issuer's answer had no valid statement for the colleague",
+  );
+});
+
+test("the state-read key: an absolute path to the Studio user's own 0600 regular file, holding a usable key", (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "signed-pass-key-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const good = path.join(dir, "good.key");
+  fs.writeFileSync(good, KEY + "\n", { mode: 0o600 });
+  assert.equal(readStateKey(good), KEY);
+  const open = path.join(dir, "open.key");
+  fs.writeFileSync(open, KEY, { mode: 0o644 });
+  fs.chmodSync(open, 0o644);
+  assert.throws(() => readStateKey(open), /0600/);
+  const link = path.join(dir, "link.key");
+  fs.symlinkSync(good, link);
+  assert.throws(() => readStateKey(link), /regular file/);
+  const short = path.join(dir, "short.key");
+  fs.writeFileSync(short, "abc", { mode: 0o600 });
+  assert.throws(() => readStateKey(short), /no usable key/);
+  assert.throws(() => readStateKey("relative.key"), /absolute path/);
+  assert.throws(() => readStateKey(good, { uid: 1 + (process.getuid?.() ?? 0) }), /owned by/);
+});
+
+test("a subject pattern with the g or y flag is refused (it would keep state between tests)", () => {
+  const iss = { url: "https://issuer.example.invalid" };
+  for (const subject of [/^p.+$/g, /^p.+$/y])
+    assert.throws(() => stateFor(iss, { subject }), /without the g or y flag/);
+});
+
+test("a statement about a sub nobody asked about grants that person nothing, even during a later outage", async (t) => {
+  const iss = await issuer(t);
+  // The answer for OWNER comes back naming COLLEAGUE, live with OWNER's epoch.
+  iss.setTamper(({ claims }) => ({ claims: { ...claims, sub: COLLEAGUE } }));
+  const s = stateFor(iss);
+  assert.equal((await s.check(OWNER, EPOCH_A)).ok, false);
+  iss.setTamper(null);
+  iss.setDown(true);
+  assert.deepEqual(
+    await s.check(COLLEAGUE, EPOCH_A),
+    { ok: false, reason: "session unavailable" },
+    "never asked, so never seen live",
+  );
+  s.close();
 });
