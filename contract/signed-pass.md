@@ -74,12 +74,20 @@ a JSON array of ES256 JWS, at most 4 KiB each, header `typ: "openrig-session-sta
 - `{ ok: true }`: the issuer says this sub is live with this epoch;
 - `{ ok: true, stale: true }`: the issuer didn't answer, and this sub was last seen live with this epoch (the pass's own `exp` still
   ends it);
-- `{ ok: false, reason: "session ended" }`: signed out, removed, or two conflicting statements;
+- `{ ok: false, reason: "session ended" }`: signed out, removed, or two conflicting statements (different statements about one sub
+  with the same `iat`, in one answer or across answers);
 - `{ ok: false, reason: "session renewed" }`: live with another epoch; a door can sign the person in again silently;
-- `{ ok: false, reason: "session unavailable" }`: not confirmed (never seen during an outage, or left out of the issuer's answer),
-  with `badClaim: true` when the sub or epoch itself is malformed or isn't one the issuer mints.
+- `{ ok: false, reason: "session unavailable" }`: not confirmed (never seen during an outage, left out of the issuer's answer, or
+  another epoch while the issuer doesn't answer the re-ask), with `badClaim: true` when the sub or epoch itself is malformed or isn't
+  one the issuer mints.
 
-Statements are ordered by `iat` per sub; an older one never replaces a newer one. A sub with open streams is polled every 5 s.
+Statements are ordered by `iat` per sub; an older one never replaces a newer one. A sub with open streams is polled 5 s after the
+last time the Studio asked about that sub; asking about other people never puts it off.
+
+Statement keys come from `keysUrl`, kept the way the pass verifier keeps its keys: one fetch at a time with its own 5 s limit, a known
+key used at once while a set over 5 minutes old is refreshed in the background, and the last good keys kept when a fetch fails. A
+statement whose key couldn't be fetched within the states request's own limit counts as the issuer not answering for that request
+(the outage rule applies to its sub, never a sign-out), and the statements that did verify are still applied.
 
 ## Streams
 

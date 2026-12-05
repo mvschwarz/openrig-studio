@@ -548,3 +548,203 @@ test("a statement about a sub nobody asked about grants that person nothing, eve
   );
   s.close();
 });
+
+// A session check driven by hand: an invented issuer answered in-process, and a clock and timers the test moves. `answer` and
+// `keys` change how the issuer answers; a hanging fetch ends only when the check aborts it.
+function driven(t, over = {}) {
+  const issuerUrl = "https://issuer.example.invalid";
+  const ec = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const unpublished = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  let clock = Date.now();
+  const timers = new Set();
+  const people = new Map([
+    [OWNER, { live: true, epoch: EPOCH_A }],
+    [COLLEAGUE, { live: true, epoch: EPOCH_B }],
+  ]);
+  const h = { states: "ok", keys: "ok", answer: null, keyCalls: 0 };
+  const statementFor = (sub, { kid = "k1", claims = people.get(sub) ?? { live: false } } = {}) => {
+    const iat = Math.floor(clock / 1000);
+    const body =
+      enc({ alg: "ES256", typ: STATE_TYP, kid }) +
+      "." +
+      enc({ iss: issuerUrl, aud: CLIENT, env: ENV, sub, iat, exp: iat + 60, ...claims });
+    const key = kid === "k1" ? ec.privateKey : unpublished.privateKey;
+    return (
+      body +
+      "." +
+      crypto
+        .sign("sha256", Buffer.from(body), { key, dsaEncoding: "ieee-p1363" })
+        .toString("base64url")
+    );
+  };
+  const hang = (signal) =>
+    new Promise((_, reject) =>
+      signal.addEventListener("abort", () => reject(new Error("aborted"))),
+    );
+  const json = (v) =>
+    new Response(JSON.stringify(v), { headers: { "content-type": "application/json" } });
+  const fetchImpl = async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname === "/oidc/jwks") {
+      h.keyCalls++;
+      if (h.keys === "hang") return hang(init.signal);
+      return json({ keys: [{ ...ec.publicKey.export({ format: "jwk" }), kid: "k1", use: "sig" }] });
+    }
+    if (h.states === "down") return new Response("", { status: 503 });
+    const subs = u.searchParams.get("subs").split(",");
+    return json(h.answer ? h.answer(subs) : subs.map((sub) => statementFor(sub)));
+  };
+  const settle = async () => {
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r));
+  };
+  const state = createSubjectState(
+    { issuer: issuerUrl, client: CLIENT, env: ENV, key: KEY, ...over },
+    {
+      fetchImpl,
+      now: () => clock,
+      setTimer: (fn, ms) => {
+        const tm = { fn, at: clock + ms };
+        timers.add(tm);
+        return tm;
+      },
+      clearTimer: (tm) => timers.delete(tm),
+      log() {},
+    },
+  );
+  t.after(() => state.close());
+  return {
+    state,
+    people,
+    h,
+    statementFor,
+    tick: (ms) => {
+      clock += ms;
+    },
+    // Move the clock by ms, firing each timer that falls due on the way, in order.
+    async advance(ms) {
+      const until = clock + ms;
+      await settle();
+      for (;;) {
+        const next = [...timers].filter((tm) => tm.at <= until).sort((a, b) => a.at - b.at)[0];
+        if (!next) break;
+        timers.delete(next);
+        clock = Math.max(clock, next.at);
+        next.fn();
+        await settle();
+      }
+      clock = until;
+      await settle();
+    },
+  };
+}
+
+test("saving never follows a link: a link at the old fixed temporary name is left alone, its target untouched", async (t) => {
+  const iss = await issuer(t),
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "signed-pass-")),
+    file = path.join(dir, "sessions.json"),
+    victim = path.join(dir, "victim.txt");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  fs.writeFileSync(victim, "keep me");
+  fs.symlinkSync(victim, `${file}.${process.pid}.tmp`);
+  const s = stateFor(iss, {}, { persistFile: file });
+  assert.deepEqual(await s.check(OWNER, EPOCH_A), { ok: true });
+  s.close();
+  assert.equal(fs.readFileSync(victim, "utf8"), "keep me");
+  assert.equal(JSON.parse(fs.readFileSync(file, "utf8")).subjects[0].sub, OWNER);
+  assert.equal(fs.lstatSync(file).mode & 0o777, 0o600);
+  assert.deepEqual(
+    fs.readdirSync(dir).sort(),
+    ["sessions.json", `sessions.json.${process.pid}.tmp`, "victim.txt"].sort(),
+    "no temporary file left behind",
+  );
+});
+
+test("a check decides from the record its answer was applied to, even with more people than the table keeps", async (t) => {
+  const d = driven(t, { subject: /^p[0-9a-f]{23}$/ });
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  d.tick(6000);
+  // More people than the table keeps (ids this issuer never mints, so they're answered here, without a request).
+  await d.state.refresh(Array.from({ length: 4100 }, (_, i) => `x${i}`));
+  d.people.set(OWNER, { live: false });
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: false, reason: "session ended" });
+});
+
+test("the poll for an open stream is due from that person's own last ask: asks about other people never put it off", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  const closed = [];
+  d.state.register(OWNER, EPOCH_A, (why) => closed.push(why.code));
+  await d.advance(4000);
+  assert.deepEqual(await d.state.check(COLLEAGUE, EPOCH_B), { ok: true });
+  d.people.set(OWNER, { live: false });
+  await d.advance(1500);
+  assert.deepEqual(
+    closed,
+    [SIGNED_OUT.code],
+    "polled at 5 s and ended, not put off by the colleague's ask",
+  );
+});
+
+test("a sign-out signed by a known key is applied at once while an old key set's refresh hangs", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  d.tick(6 * 60 * 1000);
+  d.h.keys = "hang";
+  d.people.set(OWNER, { live: false });
+  const verdict = d.state.check(OWNER, EPOCH_A);
+  await d.advance(11000);
+  assert.deepEqual(await verdict, { ok: false, reason: "session ended" });
+  assert.equal(d.h.keyCalls, 2, "the old set was refreshed, in the background");
+});
+
+test("a statement whose key can't be fetched holds back nobody else's: the rest of the answer is applied", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  assert.deepEqual(await d.state.check(COLLEAGUE, EPOCH_B), { ok: true });
+  d.tick(6000);
+  d.h.keys = "hang";
+  // The owner's sign-out is signed with the known key; the colleague's statement with a key not published yet.
+  d.h.answer = (subs) =>
+    subs.map((sub) =>
+      sub === OWNER
+        ? d.statementFor(OWNER, { claims: { live: false } })
+        : d.statementFor(sub, { kid: "k2" }),
+    );
+  const done = d.state.refresh([OWNER, COLLEAGUE]);
+  await d.advance(11000);
+  await done;
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: false, reason: "session ended" });
+  assert.deepEqual(
+    await d.state.check(COLLEAGUE, EPOCH_B),
+    { ok: true, stale: true },
+    "no answer in time for the colleague: an outage, not a sign-out",
+  );
+});
+
+test("two statements in one answer about one person at one time that disagree: a conflict, never the first one alone", async (t) => {
+  for (const order of [
+    [{ live: true, epoch: EPOCH_A }, { live: false }],
+    [{ live: false }, { live: true, epoch: EPOCH_A }],
+  ]) {
+    const d = driven(t);
+    d.h.answer = () => order.map((claims) => d.statementFor(OWNER, { claims }));
+    await d.state.refresh([OWNER, COLLEAGUE]);
+    assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: false, reason: "session ended" });
+    const closed = [];
+    d.state.register(OWNER, EPOCH_A, (why) => closed.push(why.code));
+    assert.deepEqual(closed, [SIGNED_OUT.code]);
+  }
+});
+
+test("a different epoch while the re-pull gets no answer is 'session unavailable', as in any outage; answered, it's 'session renewed'", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  d.h.states = "down";
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_B), {
+    ok: false,
+    reason: "session unavailable",
+  });
+  d.h.states = "ok";
+  d.tick(1000);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_B), { ok: false, reason: "session renewed" });
+});
