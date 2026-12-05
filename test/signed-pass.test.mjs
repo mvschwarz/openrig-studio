@@ -930,3 +930,23 @@ test("however many new people ask at once, owners due a poll lead each ask: sign
     );
   }
 });
+
+test("an answer counts as fresh from the end of the ask that brought it: 130 people renewed at once all hear 'session renewed', not an outage", async (t) => {
+  for (const count of [70, 130]) {
+    const d = driven(t);
+    const ids = Array.from({ length: count }, (_, i) => person(i));
+    for (const sub of ids) {
+      d.people.set(sub, { live: true, epoch: EPOCH_A });
+      assert.deepEqual(await d.state.check(sub, EPOCH_A), { ok: true });
+    }
+    for (const sub of ids) d.people.set(sub, { live: true, epoch: EPOCH_B }); // renewed elsewhere; the passes still carry EPOCH_A
+    d.tick(6000);
+    d.h.statesDelay = 3000;
+    const out = ids.map((sub) => d.state.check(sub, EPOCH_A));
+    await d.advance(60000);
+    const verdicts = await Promise.all(out);
+    const tally = {};
+    for (const v of verdicts) tally[v.reason ?? "ok"] = (tally[v.reason ?? "ok"] || 0) + 1;
+    assert.deepEqual(tally, { "session renewed": count }, `${count} people`);
+  }
+});
