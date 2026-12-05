@@ -86,8 +86,9 @@ last time the Studio asked about that sub; asking about other people never puts 
 
 Statement keys come from `keysUrl`, kept the way the pass verifier keeps its keys: one fetch at a time with its own 5 s limit, a known
 key used at once while a set over 5 minutes old is refreshed in the background, and the last good keys kept when a fetch fails. A
-statement whose key couldn't be fetched within the states request's own limit counts as the issuer not answering for that request
-(the outage rule applies to its sub, never a sign-out), and the statements that did verify are still applied.
+statement whose key couldn't be fetched within the states request's own limit counts as the issuer not answering about the one asked
+sub it names (the outage rule applies to that sub, never a sign-out). The statements that did verify are still applied, and every
+other asked sub with no verified statement was left out, as above.
 
 ## Streams
 

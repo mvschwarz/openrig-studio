@@ -588,6 +588,7 @@ function driven(t, over = {}) {
     if (u.pathname === "/oidc/jwks") {
       h.keyCalls++;
       if (h.keys === "hang") return hang(init.signal);
+      if (h.keys === "down") return new Response("", { status: 503 });
       return json({ keys: [{ ...ec.publicKey.export({ format: "jwk" }), kid: "k1", use: "sig" }] });
     }
     if (h.states === "down") return new Response("", { status: 503 });
@@ -692,8 +693,9 @@ test("a sign-out signed by a known key is applied at once while an old key set's
   d.h.keys = "hang";
   d.people.set(OWNER, { live: false });
   const verdict = d.state.check(OWNER, EPOCH_A);
-  await d.advance(11000);
-  assert.deepEqual(await verdict, { ok: false, reason: "session ended" });
+  // At once: answered before any timer fires (no deadline, no key-fetch limit).
+  const first = await Promise.race([verdict, d.advance(0).then(() => "still waiting")]);
+  assert.deepEqual(first, { ok: false, reason: "session ended" });
   assert.equal(d.h.keyCalls, 2, "the old set was refreshed, in the background");
 });
 
@@ -747,4 +749,27 @@ test("a different epoch while the re-pull gets no answer is 'session unavailable
   d.h.states = "ok";
   d.tick(1000);
   assert.deepEqual(await d.state.check(OWNER, EPOCH_B), { ok: false, reason: "session renewed" });
+});
+
+test("a statement whose key can't be fetched leaves only the sub it names unanswered: a person the same answer left out is still ended", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  assert.deepEqual(await d.state.check(COLLEAGUE, EPOCH_B), { ok: true });
+  const closed = [];
+  d.state.register(OWNER, EPOCH_A, (why) => closed.push(why.code));
+  d.tick(6000);
+  d.h.keys = "down";
+  // The owner is left out of the answer (removed); the colleague's statement is signed with a key not published yet.
+  d.h.answer = () => [d.statementFor(COLLEAGUE, { kid: "k2" })];
+  await d.state.refresh([OWNER, COLLEAGUE]);
+  assert.deepEqual(closed, [SESSION_UNKNOWN.code], "the owner, left out, is ended");
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), {
+    ok: false,
+    reason: "session unavailable",
+  });
+  assert.deepEqual(
+    await d.state.check(COLLEAGUE, EPOCH_B),
+    { ok: true, stale: true },
+    "only the colleague, whose statement couldn't be checked, wasn't answered",
+  );
 });
