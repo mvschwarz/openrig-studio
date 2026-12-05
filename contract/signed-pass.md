@@ -1,0 +1,92 @@
+# Signed-pass sign-in
+
+How a Studio admits people who signed in with an issuer: a short-lived **signed pass** per person, and a **session statement** the
+Studio asks the issuer for, so one person's sign-out or removal ends only their own access. The code is in `lib/signed-pass/`:
+`verifier.mjs`, `subject-state.mjs` and `streams.mjs`. A Studio's admission hook and a sign-in door in front of a Studio both use it,
+so there is one implementation.
+
+This is a custom contract with its own token types and claims. It uses JWS and a JWKS for keys, but a pass is **not** an OpenID
+Connect ID token, and an arbitrary OIDC provider doesn't issue passes. An issuer that wants to sign people in to a Studio issues
+exactly what this document describes.
+
+## Configuration
+
+Everything comes from the operator, never from a request or a token.
+
+| Input | Used by | What it is |
+|---|---|---|
+| `issuer` | both | The pinned issuer: an exact `https` origin (loopback `http` for local tests). A pass's `iss` and a statement's `iss` must equal it. |
+| `aud` | verifier | This Studio's client ids: a comma list or an array, 1 to 16. A pass's `aud` must be one of them, as a string. |
+| `jwksUrl` | verifier | The `https` URL of the issuer's keys (a JWKS of P-256 keys). |
+| `client`, `env` | session check | This Studio's client id and environment name; a statement's `aud` and `env` must equal them. |
+| `key` | session check | This Studio's state-read key: an opaque secret sent as a Bearer to the states URL. `readStateKey(file)` reads it from the Studio user's own 0600 regular file. |
+| `subject` | session check | A `RegExp` of the subject ids this issuer mints. Default: any well-formed sub. Only matching subs are ever asked about. |
+| `statesUrl`, `keysUrl` | session check | Default `<issuer>/api/session/states` and `<issuer>/oidc/jwks`. |
+| `persistFile` | session check | Optional: an absolute path. See "Restarts during an outage". |
+
+## The pass
+
+An ES256 JWS. Its JOSE header has `typ: "openrig-studio+jwt"`, `alg: "ES256"` and a `kid`, and no `crit`. The claims:
+
+| Claim | Rule |
+|---|---|
+| `iss` | Exactly the configured issuer |
+| `aud` | One of this Studio's client ids, a string |
+| `sub` | `[A-Za-z0-9_-]{1,128}` |
+| `email` | A verified e-mail; compared lower-cased |
+| `access` | `owner`, `collaborator` or `evaluator` |
+| `workspace` | `full` or `files` (read-only Files) |
+| `epoch` | `[A-Za-z0-9_-]{22}`: the person's current session; it moves when their access changes |
+| `iat`, `exp` | `exp` in the future with no grace; `iat` at most 60 s ahead; `exp - iat` at most 8 hours |
+| `jti` | Present |
+
+A door in front of the Studio hands the pass on in one request header, `x-openrig-signin`; the Studio reads only that header
+(`passFrom`) and verifies the pass itself. `createPassVerifier(...)` answers
+`{ ok: true, via: "pass", aud, sub, email, access, workspace, session, exp }`, or `{ ok: false, reason }`. The reason is one of:
+`no token`, `not a pass`, `algorithm`, `keys unavailable`, `unknown key`, `signature`, `unverifiable`, `issuer`, `audience`,
+`expired` (with `pastExp`), `not yet valid`, `lifetime`, `workspace access missing`, `workspace authorization missing`, and
+`session unavailable` with `badClaim: true` for a malformed epoch. It never throws for a bad token, and never echoes the token.
+
+Keys: fetched from `jwksUrl` only, refetched for an unknown `kid` at most every 30 s and in the background once 10 minutes old; a
+failed fetch keeps the last good keys. With no keys yet and the issuer unreachable, a pass is `keys unavailable`, never a sign-out.
+
+## Session statements
+
+`GET <statesUrl>?client=<client>&subs=<sub>,<sub>…` with `Authorization: Bearer <key>`, at most 64 subs per request. The answer is
+a JSON array of ES256 JWS, at most 4 KiB each, header `typ: "openrig-session-state+jwt"`, claims `iss`, `aud` (the client), `env`,
+`sub`, `iat`, `exp = iat + 60`, and either `live: true` with an `epoch`, or `live: false` with no epoch.
+
+`createSubjectState(...).check(sub, epoch)` answers:
+- `{ ok: true }`: the issuer says this sub is live with this epoch;
+- `{ ok: true, stale: true }`: the issuer didn't answer, and this sub was last seen live with this epoch (the pass's own `exp` still
+  ends it);
+- `{ ok: false, reason: "session ended" }`: signed out, removed, or two conflicting statements;
+- `{ ok: false, reason: "session renewed" }`: live with another epoch; a door can sign the person in again silently;
+- `{ ok: false, reason: "session unavailable" }`: not confirmed (never seen during an outage, or left out of the issuer's answer),
+  with `badClaim: true` when the sub or epoch itself is malformed or isn't one the issuer mints.
+
+Statements are ordered by `iat` per sub; an older one never replaces a newer one. A sub with open streams is polled every 5 s.
+
+## Streams
+
+`register(sub, epoch, onClose)` ties a WebSocket or stream to a person. It ends with one of these (`streams.mjs`):
+
+| Code | Reason | When |
+|---|---|---|
+| 4001 | `sign-in expired` | The pass reached its `exp` (the caller times this from the verified `exp`) |
+| 4003 | `Your account signed out.` | The issuer says the person isn't signed in |
+| 4004 | `Can't confirm your sign-in` | The Studio can't confirm the person |
+| 4005 | `Signing you in again` | The person's epoch moved |
+
+## Restarts during an outage
+
+With `persistFile`, after each exchange with the issuer the Studio saves, in its own 0600 file, each live sub's epoch and when it was
+last confirmed. It never saves a statement or a pass. At start it seeds those subs as seen live but never as fresh: the first request
+still asks the issuer, and only if the issuer doesn't answer does a seed stand, and only for a valid pass with the same epoch, to that
+pass's `exp`. The issuer's first answer replaces the seed. A record older than 8 hours, one for another issuer, client or environment,
+or a file that isn't the Studio user's own private regular file is ignored. Without `persistFile`, a restart forgets who was seen.
+
+## Stability
+
+`lib/signed-pass/` and this document are **stable** in the sense of `contract-meta.md`: changing a claim, a reason word, a code or
+an option is breaking.
