@@ -624,6 +624,7 @@ function driven(t, over = {}) {
       clock += ms;
     },
     now: () => clock,
+    timers,
     // Move the clock by ms, firing each timer that falls due on the way, in order.
     async advance(ms) {
       const until = clock + ms;
@@ -803,7 +804,7 @@ test("checks that arrive while an ask is under way share ONE next ask, so a hang
   );
 });
 
-test("a stream owner due a poll rides every ask, so a signed-out owner's stream ends while other people keep a slow issuer busy", async (t) => {
+test("a stream owner due a poll rides other people's asks, so a signed-out owner's stream ends while they keep a slow issuer busy", async (t) => {
   const d = driven(t);
   assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
   const closed = [];
@@ -811,10 +812,10 @@ test("a stream owner due a poll rides every ask, so a signed-out owner's stream 
   const start = d.now();
   d.people.set(OWNER, { live: false });
   d.h.statesDelay = 3000;
-  // Three other people, a request each every 250 ms, for up to 60 s.
-  for (let step = 0; step < 240 && !closed.length; step++) {
-    for (let i = 0; i < 3; i++) d.state.check(person(i), EPOCH_A);
-    await d.advance(250);
+  // A new person's first request every 500 ms, for up to 60 s: the issuer is never idle long enough for the poll timer alone.
+  for (let step = 0; step < 120 && !closed.length; step++) {
+    d.state.check(person(step), EPOCH_A);
+    await d.advance(500);
   }
   assert.equal(closed.length, 1, "the owner's stream ended");
   assert.equal(closed[0].code, SIGNED_OUT.code);
@@ -857,4 +858,75 @@ test("the shared next ask keeps each person's own window: someone the last ask j
     d.h.asked.map((x) => x.subs),
     [[OWNER], [COLLEAGUE]],
   );
+});
+
+test("owners ride only in the room left in a person's own request, so many open streams never make that person's answer stale", async (t) => {
+  const d = driven(t);
+  const owner = (i) => "o" + String(i).padStart(23, "0");
+  const renewed = person(7);
+  for (let i = 0; i < 200; i++) d.people.set(owner(i), { live: true, epoch: EPOCH_A });
+  d.people.set(renewed, { live: true, epoch: EPOCH_A });
+  assert.deepEqual(await d.state.check(renewed, EPOCH_A), { ok: true });
+  await Promise.all(Array.from({ length: 200 }, (_, i) => d.state.check(owner(i), EPOCH_A)));
+  for (let i = 0; i < 200; i++) d.state.register(owner(i), EPOCH_A, () => {});
+  d.timers.clear(); // no poll timer: the 200 owners are simply due when the next person arrives
+  d.people.set(renewed, { live: true, epoch: EPOCH_B }); // renewed elsewhere; this pass still carries EPOCH_A
+  d.tick(6000);
+  d.h.statesDelay = 2000;
+  d.h.asked.length = 0;
+  const v = d.state.check(renewed, EPOCH_A);
+  await d.advance(12000);
+  assert.deepEqual(await v, { ok: false, reason: "session renewed" });
+  assert.deepEqual(
+    d.h.asked[0].subs.length,
+    64,
+    "the person's own request, filled with due owners, and nothing more before its answer",
+  );
+});
+
+test("with more than 64 people asking against a slow issuer, signed-out owners' streams still end", async (t) => {
+  const d = driven(t);
+  const owner = (i) => "o" + String(i).padStart(23, "0");
+  const closed = new Set();
+  for (let i = 0; i < 10; i++) {
+    d.people.set(owner(i), { live: true, epoch: EPOCH_A });
+    assert.deepEqual(await d.state.check(owner(i), EPOCH_A), { ok: true });
+    d.state.register(owner(i), EPOCH_A, () => closed.add(i));
+  }
+  for (let i = 0; i < 70; i++) d.people.set(person(i), { live: true, epoch: EPOCH_A });
+  for (let i = 0; i < 10; i++) d.people.set(owner(i), { live: false });
+  d.h.statesDelay = 6000;
+  for (let step = 0; step < 720 && closed.size < 10; step++) {
+    for (let i = 0; i < 70; i++) d.state.check(person(i), EPOCH_A);
+    await d.advance(250);
+  }
+  assert.equal(closed.size, 10, "every signed-out owner's stream ended within 180 s");
+});
+
+test("however many new people ask at once, owners due a poll lead each ask: signed-out owners' streams end, more than 32 of them in turn", async (t) => {
+  for (const owners of [10, 50]) {
+    const d = driven(t);
+    const owner = (i) => "o" + String(i).padStart(23, "0");
+    const closed = new Map();
+    for (let i = 0; i < owners; i++) {
+      d.people.set(owner(i), { live: true, epoch: EPOCH_A });
+      assert.deepEqual(await d.state.check(owner(i), EPOCH_A), { ok: true });
+      d.state.register(owner(i), EPOCH_A, () => closed.set(i, d.now()));
+    }
+    const start = d.now();
+    for (let i = 0; i < owners; i++) d.people.set(owner(i), { live: false });
+    d.h.statesDelay = 3000;
+    // 70 people never seen before arrive every 500 ms, so every ask has more than a full request of people to ask about.
+    let n = 0;
+    for (let step = 0; step < 120 && closed.size < owners; step++) {
+      for (let i = 0; i < 70; i++) d.state.check(person(n++), EPOCH_A);
+      await d.advance(500);
+    }
+    assert.equal(closed.size, owners, `all ${owners} signed-out owners' streams ended`);
+    const last = Math.max(...closed.values()) - start;
+    assert.ok(
+      last <= 30000,
+      `${owners} owners: the last ended ${last / 1000} s after the sign-out`,
+    );
+  }
 });
