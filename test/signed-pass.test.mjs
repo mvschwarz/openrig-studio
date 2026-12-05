@@ -950,3 +950,30 @@ test("an answer counts as fresh from the end of the ask that brought it: 130 peo
     assert.deepEqual(tally, { "session renewed": count }, `${count} people`);
   }
 });
+
+test("someone left out of an early request is still refused a stream when the whole ask ends", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  const others = Array.from({ length: 140 }, (_, i) => person(i));
+  for (const sub of others) d.people.set(sub, { live: true, epoch: EPOCH_A });
+  d.tick(6000);
+  d.h.statesDelay = 3000;
+  d.h.asked.length = 0;
+  // The owner was removed: the issuer leaves them out. They're in the first of three requests.
+  d.h.answer = (subs) => subs.filter((sub) => sub !== OWNER).map((sub) => d.statementFor(sub));
+  const ask = d.state.refresh([OWNER, ...others]);
+  await d.advance(9000);
+  await ask;
+  assert.equal(d.h.asked.length, 3);
+  const closed = [];
+  d.state.register(OWNER, EPOCH_A, (why) => closed.push(why.code));
+  assert.deepEqual(
+    closed,
+    [SESSION_UNKNOWN.code],
+    "refused, though their request answered 6 s before the ask ended",
+  );
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), {
+    ok: false,
+    reason: "session unavailable",
+  });
+});
