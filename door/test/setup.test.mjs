@@ -165,3 +165,52 @@ test("OpenRig's Studio for the door: older Apps refused before anything is writt
   assert.equal(env.SIGNIN_MODE, "cloud-only"); assert.equal(env.SIGNIN_PASS_AUD, "stcX"); assert.equal(env.SIGNIN_STATE_KEY_FILE, files(home).stateKey);
   assert.ok(calls.includes(`rig config set studio.environment_file ${file}`)); assert.ok(calls.includes("systemctl --user restart openrig-daemon.service"));
 });
+
+function secureSetup(t, respond) {
+  const home = homeWithConfig(t), m = fakeMachine(), said = [], calls = [], waits = [];
+  const userHome = fs.mkdtempSync(path.join(os.tmpdir(), "door-https-"));
+  const prev = process.env.HOME; process.env.HOME = userHome;
+  t.after(() => { process.env.HOME = prev; fs.rmSync(userHome, { recursive: true, force: true }); });
+  let time = 0;
+  const fetchImpl = async (url, options) => {
+    calls.push({ url: String(url), at: time, redirect: options?.redirect });
+    if (String(url).startsWith("http://127.0.0.1:")) return new Response(JSON.stringify({ id: "door-id" }));
+    if (String(url).endsWith("/.openrig/door/about")) return respond(String(url), time, options);
+    return new Response(null, { status: 204 });
+  };
+  const run = () => setup({ home, entrance: "serve", run: m.run, print: (s) => said.push(s), fetchImpl, platform: "linux",
+    now: () => time, wait: async (ms) => { waits.push(ms); time += ms; } });
+  return { run, calls, said, waits, elapsed: () => time };
+}
+
+test("setup waits for the first HTTPS certificate before reporting ready, preserving redirect and identity checks", async (t) => {
+  const f = secureSetup(t, async (url, at, options) => {
+    assert.equal(options.redirect, "error"); assert.ok(options.signal instanceof AbortSignal);
+    if (at < 34_000) throw new Error("certificate not issued yet");
+    return new Response(JSON.stringify({ id: "door-id" }));
+  });
+  const result = await f.run();
+  assert.equal(result.ok, true); assert.equal(result.ready.ok, true);
+  assert.equal(f.elapsed(), 36_000); assert.ok(f.waits.every((ms) => ms === 3000));
+  assert.ok(f.said.some((s) => /first secure certificate can take up to a minute/.test(s)));
+  assert.ok(f.said.some((s) => /daemon's secure entrance.*:8443/.test(s)));
+  const report = f.calls.find((c) => c.url.endsWith("/oidc/self-hosted/ready"));
+  assert.ok(report); assert.equal(report.at, 36_000);
+});
+
+test("setup bounds a missing daemon entrance and names its address and recovery command without reporting ready", async (t) => {
+  const f = secureSetup(t, async (url) => {
+    if (new URL(url).port === "8443") throw new Error("unreachable");
+    return new Response(JSON.stringify({ id: "door-id" }));
+  });
+  await assert.rejects(f.run(), /daemon's secure entrance at https:\/\/me\.tail0\.ts\.net:8443\/.*120 seconds.*openrig-door ready/);
+  assert.equal(f.elapsed(), 120_000); assert.equal(f.waits.length, 40);
+  assert.equal(f.calls.some((c) => c.url.endsWith("/oidc/self-hosted/ready")), false);
+});
+
+test("a different door answering HTTPS never becomes a successful setup", async (t) => {
+  const f = secureSetup(t, async () => new Response(JSON.stringify({ id: "another-door" })));
+  await assert.rejects(f.run(), /Studio's secure entrance.*120 seconds.*something else answers.*openrig-door ready/);
+  assert.equal(f.elapsed(), 120_000);
+  assert.equal(f.calls.some((c) => c.url.endsWith("/oidc/self-hosted/ready")), false);
+});
