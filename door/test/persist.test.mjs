@@ -50,3 +50,13 @@ test("a kept set older than a pass can live is never served; an error status fal
   const link = path.join(d, "link.json"); fs.symlinkSync(file, link);
   assert.equal(readKept(link), null);
 });
+
+test("a kept set with group or other bits is ignored, and writing leaves no temporary file behind", async (t) => {
+  const d = dir(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const file = path.join(d, "issuer-keys.json");
+  await createPassVerifier({ issuer: ISS, aud: AUD, jwksUrl: `${ISS}/oidc/jwks`, fetchImpl: keptKeysFetch(file, { fetchImpl: async () => new Response(JSON.stringify(JWKS), { status: 200 }) }) })(pass(Math.floor(Date.now() / 1000)));
+  assert.deepEqual(fs.readdirSync(d), ["issuer-keys.json"]);
+  assert.ok(readKept(file));
+  fs.chmodSync(file, 0o644);
+  assert.equal(readKept(file), null, "readable by others: never trusted");
+});

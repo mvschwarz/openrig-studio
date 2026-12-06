@@ -12,8 +12,8 @@ exactly what this document describes.
 ## Configuration
 
 Everything comes from the operator, never from a request or a token. `createPassVerifier({ issuer, aud, jwksUrl })` and
-`createSubjectState({ issuer, client, env, key, subject, statesUrl, keysUrl }, { persistFile })` take these; `persistFile` is the one
-setting in the second argument, beside the test-only transport and timers.
+`createSubjectState({ issuer, client, env, key, subject, statesUrl, keysUrl }, { persistFile, answerWhileFailing })` take these;
+`persistFile` and `answerWhileFailing` are the two settings in the second argument, beside the test-only transport and timers.
 
 | Input | Used by | What it is |
 |---|---|---|
@@ -112,6 +112,20 @@ last confirmed. It never saves a statement or a pass. At start it seeds those su
 still asks the issuer, and only if the issuer doesn't answer does a seed stand, and only for a valid pass with the same epoch, to that
 pass's `exp`. The issuer's first answer replaces the seed. A record older than 8 hours, one for another issuer, client or environment,
 or a file that isn't the Studio user's own private regular file is ignored. Without `persistFile`, a restart forgets who was seen.
+
+The pass keys need the same care, since a restarted Studio has none in memory. `lib/signed-pass/kept-keys.mjs` `keptKeysFetch(file)` wraps
+the verifier's `fetchImpl`. Every good key set is saved, held to `persistFile`'s standard: an exclusive-create temporary name, 0600, then
+renamed into place. A keys fetch that fails is answered from the saved set while it's younger than 8 hours. The live set always replaces
+the file when the issuer answers, and a kept set never extends a pass past its `exp`. Use both together: kept keys verify the pass, and
+the seed says who was seen live.
+
+## Answering while the issuer is failing
+
+With `answerWhileFailing` (opt-in, off by default), a request whose last ask got no answer is answered by the outage rule at once, and the
+next ask runs behind it. That covers someone seen live, last said live, with the same epoch, not left out of an answer, and in no
+conflict. Without it, such a request waits for the next ask, up to its 10 s deadline, every time the issuer is asked again during a hang.
+The decision is the outage rule's own, so a healthy issuer is asked exactly as before. A known sign-out, ending, conflict or renewed epoch
+is refused at once, and the pass's `exp` still holds.
 
 ## Stability
 

@@ -551,7 +551,7 @@ test("a statement about a sub nobody asked about grants that person nothing, eve
 
 // A session check driven by hand: an invented issuer answered in-process, and a clock and timers the test moves. `answer` and
 // `keys` change how the issuer answers; a hanging fetch ends only when the check aborts it.
-function driven(t, over = {}) {
+function driven(t, over = {}, opts = {}) {
   const issuerUrl = "https://issuer.example.invalid";
   const ec = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
   const unpublished = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
@@ -629,7 +629,14 @@ function driven(t, over = {}) {
   };
   const state = createSubjectState(
     { issuer: issuerUrl, client: CLIENT, env: ENV, key: KEY, ...over },
-    { fetchImpl, now: () => clock, setTimer, clearTimer: (tm) => timers.delete(tm), log() {} },
+    {
+      fetchImpl,
+      now: () => clock,
+      setTimer,
+      clearTimer: (tm) => timers.delete(tm),
+      log() {},
+      ...opts,
+    },
   );
   t.after(() => state.close());
   return {
@@ -1130,4 +1137,76 @@ test("a stream for someone the issuer's last answer left out is refused until a 
   const again = [];
   d.state.register(OWNER, EPOCH_A, (why) => again.push(why.code));
   assert.deepEqual(again, [], "and a stream registers again");
+});
+
+// answerWhileFailing (opt-in): once the issuer has failed a sub's last ask, a request for someone the outage rule admits is answered at
+// once instead of waiting up to the ask's 10 s deadline again; the next ask runs behind. Without the option, as before.
+async function failingWith(t, opts) {
+  const d = driven(t, {}, opts);
+  const first = d.state.check(OWNER, EPOCH_A);
+  await d.advance(0);
+  assert.deepEqual(await first, { ok: true }, "seen live while the issuer answers");
+  d.h.statesDelay = 1e9; // the issuer now accepts and never answers
+  await d.advance(6_000);
+  const during = d.state.check(OWNER, EPOCH_A);
+  await d.advance(10_000); // the ask's own deadline
+  assert.deepEqual(
+    await during,
+    { ok: true, stale: true },
+    "the outage rule after the deadline, as before",
+  );
+  await d.advance(6_000);
+  let settled = null;
+  const next = d.state.check(OWNER, EPOCH_A).then((v) => (settled = v));
+  await d.advance(0);
+  return { d, next, settledNow: () => settled };
+}
+test("answerWhileFailing: once the issuer has failed this person's last ask, the next request is answered at once by the outage rule", async (t) => {
+  const on = await failingWith(t, { answerWhileFailing: true });
+  assert.deepEqual(on.settledNow(), { ok: true, stale: true }, "no second 10 s wait");
+  assert.ok(on.d.h.asked.length >= 3, "and the issuer is asked again behind");
+});
+test("answerWhileFailing off (the default): the next request still waits for its ask, as before", async (t) => {
+  const off = await failingWith(t, {});
+  assert.equal(off.settledNow(), null, "still waiting on the hanging ask");
+  await off.d.advance(10_000);
+  assert.deepEqual(await off.next, { ok: true, stale: true });
+});
+test("answerWhileFailing never admits a known sign-out, a renewed epoch, or anyone while the issuer answers", async (t) => {
+  // A healthy issuer: its last ask answered, so a request waits for the fresh answer as always.
+  const ok = driven(t, {}, { answerWhileFailing: true });
+  const a = ok.state.check(OWNER, EPOCH_A);
+  await ok.advance(0);
+  await a;
+  await ok.advance(6_000);
+  let settled = null;
+  ok.state.check(OWNER, EPOCH_A).then((v) => (settled = v));
+  await ok.advance(0);
+  assert.deepEqual(settled, { ok: true }, "a fresh answer, not the outage rule");
+  // A sign-out the issuer said, then the issuer hangs: refused, never admitted while failing.
+  const d = driven(t, {}, { answerWhileFailing: true });
+  const b = d.state.check(OWNER, EPOCH_A);
+  await d.advance(0);
+  await b;
+  d.people.set(OWNER, { live: false, epoch: EPOCH_A });
+  await d.advance(6_000);
+  const c = d.state.check(OWNER, EPOCH_A);
+  await d.advance(0);
+  assert.equal((await c).ok, false, "signed out");
+  d.h.statesDelay = 1e9;
+  await d.advance(6_000);
+  const e = d.state.check(OWNER, EPOCH_A);
+  await d.advance(10_000);
+  assert.equal((await e).ok, false, "still signed out through the hang");
+  await d.advance(6_000);
+  const f = d.state.check(OWNER, EPOCH_A);
+  await d.advance(10_000);
+  assert.equal((await f).ok, false, "and never admitted while failing");
+  // A renewed epoch while failing: not the outage rule's admit.
+  const r = await failingWith(t, { answerWhileFailing: true });
+  let renewed = null;
+  r.d.state.check(OWNER, EPOCH_B).then((v) => (renewed = v));
+  await r.d.advance(0);
+  assert.notDeepEqual(renewed, { ok: true, stale: true });
+  await r.d.advance(10_000);
 });
