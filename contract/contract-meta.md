@@ -42,6 +42,7 @@ looking at needs `focus.md`.
 | `focus.md` | What the user is looking at, and how an agent reads it |
 | `drive.md` | How an agent operates a surface the user already has open |
 | `annotations.md` | Marking up any surface from the shell, and the sub-context a surface may declare |
+| `signed-pass.md` | Signed-pass sign-in: the pass, the session statements, the stream codes, and the verifier every door and Studio share |
 
 Two schemas sit beside them: `surface-row.schema.json` for a manifest row, and
 `app-manifest.schema.json` for `app.json`.
