@@ -113,17 +113,36 @@ export async function ready({ home, fetchImpl = fetch, run = runCmd, platform = 
   return { ok: told, checks, told, exposure: e };
 }
 
-async function doorChecks(c, { fetchImpl, local = false }) {
+async function doorCheck(c, to, { fetchImpl, local = false, timeoutMs = local ? 1000 : 10_000 }) {
+  const url = local ? `http://${c.listen[to]}${ABOUT_PATH}` : `https://${c.hosts[to]}${ABOUT_PATH}`;
+  try {
+    const r = await fetchImpl(url, { redirect: "error", ...(local ? { headers: { host: c.hosts[to] } } : {}), signal: AbortSignal.timeout(timeoutMs) });
+    const j = r.ok ? await r.json() : null;
+    return j?.id === c.id ? { to, url, ok: true } : { to, url, ok: false, why: r.ok ? "something else answers at this address" : `it answered HTTP ${r.status}` };
+  } catch { return { to, url, ok: false, why: "it can't be reached from this machine" }; }
+}
+
+async function doorChecks(c, options) {
   const checks = [];
-  for (const to of ["studio", "daemon"]) {
-    const url = local ? `http://${c.listen[to]}${ABOUT_PATH}` : `https://${c.hosts[to]}${ABOUT_PATH}`;
-    try {
-      const r = await fetchImpl(url, { redirect: "error", ...(local ? { headers: { host: c.hosts[to] } } : {}), signal: AbortSignal.timeout(local ? 1000 : 10_000) });
-      const j = r.ok ? await r.json() : null;
-      checks.push(j?.id === c.id ? { to, url, ok: true } : { to, url, ok: false, why: r.ok ? "something else answers at this address" : `it answered HTTP ${r.status}` });
-    } catch { checks.push({ to, url, ok: false, why: "it can't be reached from this machine" }); }
-  }
+  for (const to of ["studio", "daemon"]) checks.push(await doorCheck(c, to, options));
   return checks;
+}
+
+// The first HTTPS request can wait for Tailscale's certificate. Keep each entrance bounded, including its last request.
+async function waitForEntrances(c, { fetchImpl, print, waitMs = 120_000, wait = (ms) => new Promise((r) => setTimeout(r, ms)), now = Date.now }) {
+  for (const to of ["studio", "daemon"]) {
+    const label = to === "studio" ? "Studio" : "daemon", until = now() + waitMs;
+    print(`Checking the ${label}'s secure entrance at https://${c.hosts[to]}/. The first secure certificate can take up to a minute.`);
+    let last;
+    do {
+      const remaining = until - now();
+      if (remaining <= 0) break;
+      last = await doorCheck(c, to, { fetchImpl, timeoutMs: Math.min(10_000, remaining) });
+      if (last.ok) break;
+      await wait(Math.max(0, Math.min(3000, until - now())));
+    } while (now() < until);
+    if (!last?.ok) throw new Error(`Setup isn't finished: the ${label}'s secure entrance at https://${c.hosts[to]}/ didn't answer as this door within ${Math.ceil(waitMs / 1000)} seconds (${last?.why ?? "the check timed out"}). Check tailscale serve status, then run openrig-door ready to check again.`);
+  }
 }
 
 async function waitForDoor(c, { fetchImpl, waitMs = 30_000, wait = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
@@ -257,9 +276,9 @@ export async function status({ home, run = runCmd, platform = process.platform, 
  * The whole setup: register (unless already), Core on loopback, the door under the platform's supervisor, the entrance (Tailscale Serve
  * when asked; Funnel only when asked by name), the path check and the sign-in service told, then who can reach what.
  * @param {{ home: string, issuer?: string, studio?: string, daemon?: string, name?: string, upstreams?: any, entrance?: 'serve'|'funnel'|null,
- *   print?: (s: string) => void, run?: typeof runCmd, wait?: any, waitMs?: number, fetchImpl?: typeof fetch, platform?: string }} o
+ *   print?: (s: string) => void, run?: typeof runCmd, wait?: any, waitMs?: number, fetchImpl?: typeof fetch, platform?: string, entranceWaitMs?: number, now?: () => number }} o
  */
-export async function setup({ home, issuer, studio, daemon, name, upstreams = {}, entrance = null, print = console.log, run = runCmd, wait, waitMs, fetchImpl = fetch, platform = process.platform }) {
+export async function setup({ home, issuer, studio, daemon, name, upstreams = {}, entrance = null, print = console.log, run = runCmd, wait, waitMs, fetchImpl = fetch, platform = process.platform, entranceWaitMs, now }) {
   const f = files(ensureHome(home));
   let c = fs.existsSync(f.config) ? readConfig(f.config) : null;
   const registeredHere = !c;
@@ -312,6 +331,7 @@ export async function setup({ home, issuer, studio, daemon, name, upstreams = {}
       const r = await run("tailscale", argv);
       if (r.code !== 0) throw new Error(`Tailscale didn't take it (tailscale ${argv.join(" ")}): ${r.out.trim()}`);
     }
+    await waitForEntrances(c, { fetchImpl, print, wait, waitMs: entranceWaitMs, now });
   } else {
     print("Open it on your tailnet with:");
     for (const argv of entranceCommands(c)) print(`  tailscale ${argv.join(" ")}`);
