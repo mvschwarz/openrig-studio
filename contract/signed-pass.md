@@ -68,8 +68,8 @@ failed fetch keeps the last good keys. With no keys yet and the issuer unreachab
 
 `GET <statesUrl>?client=<client>&subs=<sub>,<sub>…` with `Authorization: Bearer <key>`, at most 64 subs per request. The answer is
 a JSON array of ES256 JWS, at most 4 KiB each, header `typ: "openrig-session-state+jwt"`, claims `iss`, `aud` (the client), `env`,
-`sub`, `iat`, `exp = iat + 60`, and either `live: true` with an `epoch`, or `live: false` with no epoch. An answer with more than two
-statements per asked sub is unreadable (the issuer didn't answer).
+`sub`, `iat`, `exp = iat + 60`, and either `live: true` with an `epoch`, or `live: false` with no epoch. An answer with more than twice
+as many statements as asked subs is unreadable (the issuer didn't answer).
 
 `createSubjectState(...).check(sub, epoch)` answers:
 - `{ ok: true }`: the issuer says this sub is live with this epoch;
