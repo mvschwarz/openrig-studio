@@ -561,7 +561,15 @@ function driven(t, over = {}) {
     [OWNER, { live: true, epoch: EPOCH_A }],
     [COLLEAGUE, { live: true, epoch: EPOCH_B }],
   ]);
-  const h = { states: "ok", keys: "ok", answer: null, keyCalls: 0, statesDelay: 0, asked: [] };
+  const h = {
+    states: "ok",
+    keys: "ok",
+    answer: null,
+    keyCalls: 0,
+    statesDelay: 0,
+    asked: [],
+    published: ["k1"],
+  };
   const statementFor = (sub, { kid = "k1", claims = people.get(sub) ?? { live: false } } = {}) => {
     const iat = Math.floor(clock / 1000);
     const body =
@@ -589,7 +597,16 @@ function driven(t, over = {}) {
       h.keyCalls++;
       if (h.keys === "hang") return hang(init.signal);
       if (h.keys === "down") return new Response("", { status: 503 });
-      return json({ keys: [{ ...ec.publicKey.export({ format: "jwk" }), kid: "k1", use: "sig" }] });
+      return json({
+        keys: [
+          ...(h.published.includes("k1")
+            ? [{ ...ec.publicKey.export({ format: "jwk" }), kid: "k1", use: "sig" }]
+            : []),
+          ...(h.published.includes("k2")
+            ? [{ ...unpublished.publicKey.export({ format: "jwk" }), kid: "k2", use: "sig" }]
+            : []),
+        ],
+      });
     }
     const subs = u.searchParams.get("subs").split(",");
     h.asked.push({ at: clock, subs });
@@ -976,4 +993,141 @@ test("someone left out of an early request is still refused a stream when the wh
     ok: false,
     reason: "session unavailable",
   });
+});
+
+test("a statement whose key can't be fetched keeps its sub unanswered only if every check that needs no key passes", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  const closed = [];
+  d.state.register(OWNER, EPOCH_A, (why) => closed.push(why.code));
+  d.tick(6000);
+  d.h.keys = "down";
+  // For another environment, with a key not fetched yet: invalid on its claims, so the owner was left out.
+  d.h.answer = () => [
+    d.statementFor(OWNER, { kid: "k2", claims: { live: true, epoch: EPOCH_A, env: "elsewhere" } }),
+  ];
+  await d.state.refresh([OWNER]);
+  assert.deepEqual(closed, [SESSION_UNKNOWN.code]);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), {
+    ok: false,
+    reason: "session unavailable",
+  });
+});
+
+test("a statement signed with a key held when the answer arrived is checked with it, whatever a refetch during that answer brings", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  assert.deepEqual(await d.state.check(COLLEAGUE, EPOCH_B), { ok: true });
+  const closed = [];
+  d.state.register(OWNER, EPOCH_A, (why) => closed.push(why.code));
+  d.tick(6000);
+  d.h.published = ["k2"]; // the issuer rotated: k1 is no longer published
+  // The owner's sign-out is signed with the held k1; the colleague's statement needs the new k2, so the keys are refetched.
+  d.h.answer = (subs) =>
+    subs.map((sub) =>
+      sub === OWNER
+        ? d.statementFor(OWNER, { claims: { live: false } })
+        : d.statementFor(sub, { kid: "k2" }),
+    );
+  await d.state.refresh([OWNER, COLLEAGUE]);
+  assert.deepEqual(closed, [SIGNED_OUT.code], "a sign-out, not 'left out'");
+  assert.deepEqual(
+    await d.state.check(COLLEAGUE, EPOCH_B),
+    { ok: true },
+    "the new key verified the other",
+  );
+});
+
+test("two statements that disagree about the only sub asked are a conflict, not an unreadable answer", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  d.tick(6000);
+  d.h.answer = () => [
+    d.statementFor(OWNER, { claims: { live: true, epoch: EPOCH_A } }),
+    d.statementFor(OWNER, { claims: { live: false } }),
+  ];
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: false, reason: "session ended" });
+});
+
+test("a waiting call whose sub the ask under way covered resolves when that ask ends, not after the next one", async (t) => {
+  const d = driven(t);
+  d.h.statesDelay = 3000;
+  const start = d.now();
+  const at = {};
+  const first = d.state.refresh([OWNER]);
+  await d.advance(1000);
+  const repull = d.state.refresh([OWNER], true).then(() => (at.repull = d.now() - start));
+  const other = d.state.refresh([COLLEAGUE]).then(() => (at.other = d.now() - start));
+  await d.advance(10000);
+  await Promise.all([first, repull, other]);
+  assert.equal(at.repull, 3000, "covered by the first ask: done at its end");
+  assert.equal(at.other, 6000, "not covered: the next ask");
+  assert.deepEqual(
+    d.h.asked.map((a) => a.subs),
+    [[OWNER], [COLLEAGUE]],
+  );
+});
+
+test("owners riding a person's ask fit in one request by the query's byte limit too, so long ids never push the person behind them", async (t) => {
+  const d = driven(t);
+  const owner = (i) => "o" + String(i).padStart(127, "0"); // 128 characters, the longest sub
+  for (let i = 0; i < 63; i++) d.people.set(owner(i), { live: true, epoch: EPOCH_A });
+  await Promise.all(Array.from({ length: 63 }, (_, i) => d.state.check(owner(i), EPOCH_A)));
+  for (let i = 0; i < 63; i++) d.state.register(owner(i), EPOCH_A, () => {});
+  d.timers.clear(); // no poll timer: the owners are simply due when the person arrives
+  d.tick(6000);
+  d.h.statesDelay = 4000;
+  d.h.asked.length = 0;
+  const v = d.state.check(OWNER, EPOCH_A);
+  await d.advance(12000);
+  assert.deepEqual(await v, { ok: true });
+  assert.ok(d.h.asked[0].subs.includes(OWNER), "the person is in the first request");
+});
+
+test("when a slow issuer's deadline cuts the end of a poll, the owner it missed goes first next time, so a signed-out owner's stream ends", async (t) => {
+  const d = driven(t);
+  const owner = (i) => "o" + String(i).padStart(127, "0");
+  const closed = [];
+  for (let i = 0; i < 30; i++) {
+    d.people.set(owner(i), { live: true, epoch: EPOCH_A });
+    assert.deepEqual(await d.state.check(owner(i), EPOCH_A), { ok: true });
+    d.state.register(owner(i), EPOCH_A, (why) => closed.push({ i, code: why.code }));
+  }
+  // The other 29 stay signed in with streams open; the one that sorts last signs out.
+  d.people.set(owner(29), { live: false });
+  d.h.statesDelay = 6000; // the first request (29 long ids) takes 6 s, so the second is cut by the 10 s deadline
+  for (let step = 0; step < 240 && !closed.length; step++) await d.advance(500);
+  assert.deepEqual(
+    closed,
+    [{ i: 29, code: SIGNED_OUT.code }],
+    "the signed-out owner's stream ended within 120 s",
+  );
+});
+
+test("a stream for someone the issuer's last answer left out is refused until a later statement answers for them", async (t) => {
+  const d = driven(t);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: true });
+  d.tick(6000);
+  d.h.answer = () => [];
+  await d.state.refresh([OWNER]);
+  d.tick(6000); // past the 5 s window in which "just left out" is fresh
+  d.h.states = "down";
+  const closed = [];
+  d.state.register(OWNER, EPOCH_A, (why) => closed.push(why.code));
+  assert.deepEqual(closed, [SESSION_UNKNOWN.code]);
+  assert.deepEqual(await d.state.check(OWNER, EPOCH_A), {
+    ok: false,
+    reason: "session unavailable",
+  });
+  d.h.states = "ok";
+  d.h.answer = null;
+  d.tick(6000);
+  assert.deepEqual(
+    await d.state.check(OWNER, EPOCH_A),
+    { ok: true },
+    "a later live statement answers for them",
+  );
+  const again = [];
+  d.state.register(OWNER, EPOCH_A, (why) => again.push(why.code));
+  assert.deepEqual(again, [], "and a stream registers again");
 });

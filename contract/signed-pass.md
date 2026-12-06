@@ -68,7 +68,8 @@ failed fetch keeps the last good keys. With no keys yet and the issuer unreachab
 
 `GET <statesUrl>?client=<client>&subs=<sub>,<sub>…` with `Authorization: Bearer <key>`, at most 64 subs per request. The answer is
 a JSON array of ES256 JWS, at most 4 KiB each, header `typ: "openrig-session-state+jwt"`, claims `iss`, `aud` (the client), `env`,
-`sub`, `iat`, `exp = iat + 60`, and either `live: true` with an `epoch`, or `live: false` with no epoch.
+`sub`, `iat`, `exp = iat + 60`, and either `live: true` with an `epoch`, or `live: false` with no epoch. An answer with more than two
+statements per asked sub is unreadable (the issuer didn't answer).
 
 `createSubjectState(...).check(sub, epoch)` answers:
 - `{ ok: true }`: the issuer says this sub is live with this epoch;
@@ -82,13 +83,16 @@ a JSON array of ES256 JWS, at most 4 KiB each, header `typ: "openrig-session-sta
   one the issuer mints.
 
 Statements are ordered by `iat` per sub; an older one never replaces a newer one. A sub with open streams is polled 5 s after the
-last time the Studio asked about that sub; asking about other people never puts it off.
+last time the Studio asked about that sub; asking about other people never puts it off. A sub the issuer's last answer left out gets
+no stream until a later statement answers for it.
 
 Statement keys come from `keysUrl`, kept the way the pass verifier keeps its keys: one fetch at a time with its own 5 s limit, a known
 key used at once while a set over 5 minutes old is refreshed in the background, and the last good keys kept when a fetch fails. A
-statement whose key couldn't be fetched within the states request's own limit counts as the issuer not answering about the one asked
-sub it names (the outage rule applies to that sub, never a sign-out). The statements that did verify are still applied, and every
-other asked sub with no verified statement was left out, as above.
+statement signed with a key the Studio held when the answer arrived is checked with that key, even if a refetch during the same answer
+no longer lists it (the same statement never gets a different verdict from timing). A statement that passes every check needing no key
+but whose key couldn't be fetched within the states request's own limit counts as the issuer not answering about the one asked sub it
+names (the outage rule applies to that sub, never a sign-out). The statements that did verify are still applied, and every other asked
+sub with no verified statement was left out, as above.
 
 ## Streams
 
