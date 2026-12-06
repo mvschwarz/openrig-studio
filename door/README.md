@@ -1,0 +1,102 @@
+# openrig-door
+
+An optional sign-in door for one machine's Studio and its OpenRig daemon. When it runs, it is the only way in from other
+machines: every request and every live connection (terminals and event streams) must carry a valid signed pass before
+it reaches Studio or the daemon. On the machine itself, nothing changes: the daemon keeps listening on `127.0.0.1` only.
+
+**Status: pre-release.** It needs an issuer that speaks the OpenRig issuer protocol below, and a matching OpenRig build.
+This package isn't yet a supported way to turn sign-in on for your machine. Read on if you're building or testing it, or
+writing an issuer.
+
+## What it does
+
+- **One entrance per service.** Studio on one HTTPS name, the daemon on the same name at port 8443. Each goes to a local
+  listener on loopback, which forwards only signed-in requests.
+- **The pass is checked twice.** The door checks it, and so does Studio, through `@openrig/studio`'s signed-pass
+  verifier ([contract/signed-pass.md](../contract/signed-pass.md)). A pass names who is signing in, which machine it's for,
+  and what they may do there.
+- **Sessions end on time.** Live connections close when the pass expires, when the person signs out, or when the owner
+  removes them. The close code says which (see the signed-pass contract).
+- **Off is closed.** `openrig-door off` stops the door and closes its HTTPS entrances. The daemon stays on loopback, so
+  turning the door off never opens remote access.
+
+## What it needs
+
+- Node 22 or later, and OpenRig with its managed Studio. Setup turns the Studio on and points it at the door.
+- An HTTPS front for the machine's names. Setup can configure Tailscale Serve (`--serve`, reachable on your tailnet), or
+  Tailscale Funnel (`--funnel`, the public internet) when you ask for it by name.
+- An issuer (the `--issuer` URL) that speaks the OpenRig issuer protocol below. It builds on OAuth and OpenID Connect pieces,
+  but it's its own contract: a standard OpenID Connect provider isn't compatible just because it has a JWKS URL.
+
+## The OpenRig issuer protocol
+
+What the door asks of its issuer. The issuer decides who is admitted and with what access; the door only checks and carries
+the answers. Every form body is `application/x-www-form-urlencoded`.
+
+**The machine's key.** Each door has its own P-256 key, and each signed-in device has another. Where a call says the machine
+proves its key, it sends `client_id`, `client_assertion_type=urn:ietf:params:oauth:client-assertion-type:jwt-bearer` and
+`client_assertion`: an ES256 JWT signed by that key, with `iss` and `sub` = the client id, `aud` = the exact URL being
+called, a fresh `jti`, and a 60-second life. An issuer should accept each assertion once.
+
+**The pass.** A signed JWT the issuer makes for one machine: its `aud` is that machine's client id. The door and Studio
+verify it, and check the person's session state, as [contract/signed-pass.md](../contract/signed-pass.md) describes; the
+issuer publishes its keys at `GET /oidc/jwks`.
+
+**What the door reads from a pass.** The claims and their exact rules are in the signed-pass contract; this is what they mean
+to the door:
+
+- `aud` is this machine's client id: a pass made for another machine is refused.
+- `sub` and `email` name the person. `epoch` is their current session: when the issuer moves it (their access changed), live
+  connections close and the person signs in again.
+- `access` is the role the issuer gave them on this machine. `owner` registered the machine and admits people; `collaborator`
+  is someone the owner admitted, who works on the machine alongside them (some actions, like admitting people, stay the
+  owner's); `evaluator` is a reviewer, who can't read the list of
+  people. The door enforces these roles but never chooses them: who gets which role is the issuer's decision.
+- `workspace` is `full`, or `files` for read-only Files.
+- `exp` ends the pass: live connections close when it passes, unless a renewed pass has replaced it.
+
+| Step | Call | Sends | Gets back |
+|---|---|---|---|
+| Register this machine | `POST /oidc/device` | `purpose=register`, `jwk` (the machine's public key), `name`, `host` (the Studio's name), `state_key_hash` | RFC 8628's `device_code`, `user_code`, `verification_uri_complete`, `interval`, `expires_in`, and the new `client_id` |
+| Finish registering | `POST /oidc/token`, `grant_type=urn:ietf:params:oauth:grant-type:device_code`, proving the key | `device_code` | `client_id`, `state_env` (the session-state environment), and optionally `workspace_id` |
+| Say setup finished | `POST /oidc/self-hosted/ready`, proving the key | nothing more | 204 |
+| Browser sign-in | `GET /oidc/authorize` (code flow, PKCE S256, `scope=openid email`), then `POST /oidc/token` with `grant_type=authorization_code` and `code_verifier`, proving the key | the code | `studio_token`: the pass, kept in a host-only cookie |
+| Who can open this machine | `POST /api/studio/people-list`, proving the key, with the viewer's `pass` | the pass | `{ people: [{ email, role: "owner" \| "collaborator", state: "admitted" \| "pending" }] }`; 403 when the pass no longer reads |
+| Sign out | `POST /api/studio/signout`, proving the key, with the viewer's `pass` | the pass | 204 when the person's sessions ended |
+| Sign in a CLI or another machine | `POST /oidc/device` with `purpose=login`, the door's `client_id` and the device's `jwk`, then `POST /oidc/token` with the device code, proving the device's key | | `studio_token` and `refresh_token` |
+| Renew | `POST /oidc/token`, `grant_type=refresh_token`, proving the device's key | `refresh_token` | a new `studio_token` and `refresh_token`; 400 `invalid_grant` means signed out |
+| Sign a device out | `POST /oidc/revoke` (RFC 7009) | `token` (the refresh token), `token_type_hint=refresh_token`, `client_id` | 200 |
+
+**The admission page.** When registering returns a `workspace_id`, setup prints `<issuer>/account/people?ws=<workspace_id>`
+as the page where the owner chooses who can open the machine, and Studio links to it. A workspace id is `wsp` followed by
+26 characters from `a-z` and `2-7`; any other value is ignored.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `openrig-door setup --issuer <url> --studio <name> [--serve \| --funnel]` | registers the machine, keeps the daemon on loopback under the system's supervisor (launchd or systemd), composes the Studio for the door, starts the door, and checks the real entrance answers |
+| `openrig-door status` | what listens where, whether each entrance reaches this door, and who can reach what |
+| `openrig-door off` | stops the door and closes its entrances; the daemon stays on loopback |
+| `openrig-door login --site <name>` | signs a CLI or another machine in to a door, with a code you confirm in a browser |
+| `openrig-door renew --site <name> [--watch]` | renews that pass before it expires |
+| `openrig-door logout --site <name>` | signs that device out at the sign-in service, then deletes its local pass |
+
+`register`, `serve` and `ready` are setup's steps, run on their own when you need one again.
+
+After `login`, the pass is a file the CLI sends on every request: set `OPENRIG_URL` to the door's daemon address and
+`OPENRIG_HEADERS_FILE` to that file, or give another machine's host entry `--headers-file`.
+
+## Files
+
+Everything lives in the door's own folder, private to its user (0600): the machine's key, the door's settings, and the
+sign-in service's last good signing keys. The keys are kept so that a short outage of the sign-in service doesn't end
+sessions that are already open.
+
+## Develop
+
+```
+cd door
+npm install
+npm test
+```
