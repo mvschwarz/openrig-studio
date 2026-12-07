@@ -478,6 +478,67 @@ test("daemon only, the whole setup: registered, the daemon on loopback named by 
   assert.equal((await status({ home, run: m.run, fetchImpl, platform: "linux" })).ok, false);
 });
 
+test("setup again waits for the supervised daemon to listen after its restart", async (t) => {
+  const home = ensureHome(tmp(t, "door-d-restart-")),
+    userHome = tmp(t, "door-d-restart-user-"),
+    coreRoot = tmp(t, "door-d-restart-core-"),
+    m = fakeMachine();
+  const prev = process.env.HOME;
+  process.env.HOME = userHome;
+  t.after(() => {
+    process.env.HOME = prev;
+  });
+  writeConfig(files(home).config, CONFIG);
+  machineKey(files(home).machineKey, { create: true });
+  secretFile(files(home).stateKey, { create: true });
+  const entry = path.join(coreRoot, "@openrig/cli/daemon/dist/index.js"),
+    unit = path.join(userHome, ".config/systemd/user/openrig-daemon.service");
+  for (const p of [entry, unit]) {
+    fs.mkdirSync(path.dirname(p), { recursive: true });
+    fs.writeFileSync(p, "");
+  }
+  let restarted = false,
+    listening = true,
+    waits = 0;
+  const run = async (file, argv) => {
+    if (file === "npm" && argv.join(" ") === "root -g") return { code: 0, out: coreRoot };
+    if (file === "systemctl" && argv.join(" ") === "--user restart openrig-daemon.service") {
+      restarted = true;
+      listening = false;
+    }
+    if (file === "ss" && !listening) return { code: 0, out: "" };
+    return m.run(file, argv);
+  };
+  const asked = [],
+    said = [];
+  const r = await setup({
+    home,
+    daemon: NAME,
+    entrance: "serve",
+    run,
+    platform: "linux",
+    fetchImpl: async (url) => {
+      asked.push(String(url));
+      if (String(url).endsWith("/.openrig/door/about"))
+        return new Response(JSON.stringify({ id: CONFIG.id }));
+      return new Response(null, { status: 204 });
+    },
+    wait: async () => {
+      waits++;
+      listening = true;
+    },
+    print: (s) => said.push(s),
+  });
+  assert.equal(restarted, true);
+  assert.equal(r.ok, true, said.join("\n"));
+  assert.ok(waits > 0, "a ready door alone does not mean the daemon has restarted");
+  assert.ok(asked.includes("https://issuer.example/oidc/self-hosted/ready"));
+  assert.equal(
+    said.some((s) => /Nothing listens/.test(s)),
+    false,
+  );
+});
+
 test("first setup with neither address says both choices", async (t) => {
   await assert.rejects(
     setup({

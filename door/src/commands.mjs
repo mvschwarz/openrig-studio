@@ -367,14 +367,28 @@ async function waitForEntrances(
 
 async function waitForDoor(
   c,
-  { fetchImpl, waitMs = 30_000, wait = (ms) => new Promise((r) => setTimeout(r, ms)) },
+  {
+    fetchImpl,
+    run,
+    platform,
+    waitMs = 30_000,
+    wait = (ms) => new Promise((r) => setTimeout(r, ms)),
+  },
 ) {
-  const until = Date.now() + waitMs;
+  const until = Date.now() + waitMs,
+    port = Number(new URL(c.upstreams.daemon).port) || 7433;
   do {
-    if ((await doorChecks(c, { fetchImpl, local: true })).every((x) => x.ok)) return;
+    // The door's about page can answer before the supervised daemon has finished restarting.
+    if (
+      (await doorChecks(c, { fetchImpl, local: true })).every((x) => x.ok) &&
+      listenerLines(await listenersOn(port, { run, platform }), port).ok
+    )
+      return;
     await wait(Math.max(0, Math.min(200, until - Date.now())));
   } while (Date.now() < until);
-  throw new Error("The door is still starting. Check again with openrig-door status in a minute.");
+  throw new Error(
+    "The daemon or its door is still starting. Check again with openrig-door status in a minute.",
+  );
 }
 
 // ---- a CLI or paired machine signing in to a door ----------------------------------------------------------------------------------
@@ -779,7 +793,7 @@ export async function setup({
     for (const l of s.lines) print(l);
   }
   await installUnit(unitFor({ platform, bin: BIN, home }), { run });
-  await waitForDoor(c, { fetchImpl, wait, waitMs });
+  await waitForDoor(c, { fetchImpl, run, platform, wait, waitMs });
   print("The door runs now, and starts again with this account.");
   if (entrance) {
     for (const argv of entranceCommands(c, { funnel: entrance === "funnel" })) {
