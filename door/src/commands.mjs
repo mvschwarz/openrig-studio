@@ -459,7 +459,7 @@ export async function login({
   print(
     `To pair a machine with it: rig host pair https://${daemonName} --headers-file ${headersFile}`,
   );
-  print(`For a machine already paired: rig host update <id> --headers-file ${headersFile}`);
+  print(`For a machine already paired: rig host edit <id> --headers-file ${headersFile}`);
   return { headersFile, client: about.client, dir };
 }
 

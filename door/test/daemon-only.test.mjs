@@ -542,6 +542,12 @@ test("login through the daemon's address: the door says where its daemon is, and
       `To pair a machine with it: rig host pair https://${NAME} --headers-file ${r.headersFile}`,
     ),
   );
+  // Core's verb for changing a paired host's entry is `rig host edit` (there is no `rig host update`).
+  assert.ok(
+    said.includes(
+      `For a machine already paired: rig host edit <id> --headers-file ${r.headersFile}`,
+    ),
+  );
   assert.equal(
     said.some((s) => s.includes(":8443")),
     false,
