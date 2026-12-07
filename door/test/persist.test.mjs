@@ -36,6 +36,31 @@ test("a good key set is kept (0600); after a restart with the issuer down, the k
   assert.equal((await v3(tok)).reason, "keys unavailable");
 });
 
+test("after a restart during an outage, kept keys verify but never count as the issuer's answer: the door keeps asking", async (t) => {
+  const d = dir(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const file = path.join(d, "issuer-keys.json");
+  await keptKeysFetch(file, { fetchImpl: async () => new Response(JSON.stringify(JWKS), { status: 200 }) })(`${ISS}/oidc/jwks`);
+  const tok = pass(Math.floor(Date.now() / 1000));
+  let clock = Date.now();
+  const asks = (strip) => {
+    let n = 0;
+    const kept = keptKeysFetch(file, { fetchImpl: async () => { n++; throw new Error("ECONNREFUSED"); } });
+    // CONTROL: the same kept copy without its mark (the door before the SDK read it) reads as a fresh answer.
+    const fetchImpl = strip ? async (u, i) => { const r = await kept(u, i); return new Response(await r.text(), { status: r.status }); } : kept;
+    return { v: createPassVerifier({ issuer: ISS, aud: AUD, jwksUrl: `${ISS}/oidc/jwks`, fetchImpl, now: () => clock }), count: () => n };
+  };
+  // The verifier asks again 30 s after a fetch that got no answer; a fresh answer isn't asked again for 10 minutes.
+  const marked = asks(false);
+  assert.equal((await marked.v(tok)).ok, true, "kept keys verify");
+  clock += 31_000;
+  assert.equal((await marked.v(tok)).ok, true, "and keep verifying");
+  assert.equal(marked.count(), 2, "the issuer is asked again");
+  clock = Date.now();
+  const plain = asks(true);
+  await plain.v(tok); clock += 31_000; await plain.v(tok);
+  assert.equal(plain.count(), 1, "CONTROL: unmarked, the copy counted as an answer and nobody asked again");
+});
+
 test("a kept set older than a pass can live is never served; an error status falls back to it; a link is refused", async (t) => {
   const d = dir(); t.after(() => fs.rmSync(d, { recursive: true, force: true }));
   const file = path.join(d, "issuer-keys.json");

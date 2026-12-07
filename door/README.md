@@ -16,7 +16,8 @@ writing an issuer.
   verifier ([contract/signed-pass.md](../contract/signed-pass.md)). A pass names who is signing in, which machine it's for,
   and what they may do there.
 - **Sessions end on time.** Live connections close when the pass expires, when the person signs out, or when the owner
-  removes them. The close code says which (see the signed-pass contract).
+  removes them. The close code says why: expired, ended (signed out or removed), access changed, or the sign-in can't be
+  confirmed (see the signed-pass contract).
 - **Off is closed.** `openrig-door off` stops the door and closes its HTTPS entrances. The daemon stays on loopback, so
   turning the door off never opens remote access.
 

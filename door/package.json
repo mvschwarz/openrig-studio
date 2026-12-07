@@ -4,7 +4,7 @@
   "description": "An optional sign-in door: the only remote entrance to a machine's Studio and its OpenRig daemon, checking a signed pass before anything reaches them.",
   "type": "module",
   "bin": { "openrig-door": "bin/openrig-door.mjs" },
-  "dependencies": { "@openrig/studio": "0.9.0-pre.2" },
+  "dependencies": { "@openrig/studio": "0.9.0-pre.3" },
   "files": ["bin/", "src/", "README.md"],
   "scripts": { "test": "node --test 'test/*.test.mjs'" },
   "engines": { "node": ">=22" },
