@@ -137,15 +137,25 @@ daemon from elsewhere signs in first: `rig` commands, the queue, pairing, and a 
    OPENRIG_URL=https://your-mac.your-tailnet.ts.net OPENRIG_HEADERS_FILE=<the file login printed> rig ps
    ```
 
-4. **Pair a machine with it:**
+4. **Pair a machine with it.** Core's pairing controls still apply on the target: set `OPENRIG_AUTH_BEARER_TOKEN` in the
+   supervised daemon's environment, and register the person who decides:
+
+   ```
+   rig gateway human add <person> --display-name <name> --delivery-class B --default
+   ```
+
+   Keep the token in a private environment file read by the supervisor. Core's setup guide (`rig context get reference/getting-started.md`,
+   “Run the daemon under a supervisor”) explains how. Then request pairing:
 
    ```
    rig host pair https://your-mac.your-tailnet.ts.net --headers-file <the file login printed>
    ```
 
-   For a machine that's already paired: `rig host update <id> --headers-file <file>`. When the paired machine dials home,
+   For a machine that's already paired: `rig host edit <id> --headers-file <file>`. When the paired machine dials home,
    its connection reaches this daemon through the door too: setup starts the daemon with the door as its way back in,
    and keeps that setting when the door is off, so dialling home then fails closed rather than skipping sign-in.
+   Dialling home also needs Core's reverse-channel support on the home daemon (`OPENRIG_REVERSE_CHANNEL=1`), and the
+   operator token and registered person on the dialling machine. `rig host dial-home --help` gives the attempt and approval steps.
 
 5. **Check and turn off:** `openrig-door status` says what listens where and who can reach the daemon's address.
    `openrig-door off` stops the door and closes that address; the daemon stays on `127.0.0.1`.
