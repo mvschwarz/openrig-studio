@@ -169,6 +169,39 @@ promise from it is swallowed, so it can't delay or change the answer (a heartbea
 - `child.headers()` is added to every request the Studio proxies to a child, for example a per-boot key that children
   demand, so nothing but this Studio reaches them on their own ports.
 
+## The sign-in door's hooks
+
+`hooks/door.mjs` in this package is the admission for a Studio behind OpenRig's sign-in door (`door/`): name it in `studio.json`
+(`"serverHooks": "<path to @openrig/studio>/hooks/door.mjs"`) or `STUDIO_SERVER_HOOKS`. It admits by the signed pass only, with
+the public code in `lib/signed-pass/` (`contract/signed-pass.md`):
+
+- **Every request and upgrade** (but `/healthz`) must carry a pass in `x-openrig-signin` that verifies, and the person's own
+  session must be current, so one person's sign-out or removal ends only their own pages and sockets. The pass cookie is never
+  read. An `Origin`, when sent, must be one of `SIGNIN_ORIGINS`.
+- **A refusal** is a `403` with `x-openrig-front-door`: `renew` (the person's epoch moved), `unavailable` (the issuer or its
+  keys didn't answer) or `closed` (everything else), a short page for a person, and one value-free log line (`front door:
+  refused <method> <path> at <time> (<reason>)`). An upgrade gets the same header on its `403`.
+- **A files-only pass** (`workspace: "files"`, or every pass on a box with `STUDIO_FILES_ONLY=1`) is sent from `/` to
+  `/surfaces/files.html`, may only `GET` or `HEAD` what read-only Files needs (any other route gets a `403` JSON answer), and
+  opens no socket.
+- **What providers receive:** an allowlist of ordinary HTTP and WebSocket headers. No client `x-openrig-*` header (the pass
+  included), no pass or Access cookie, and `x-openrig-identity` set to the verified `{ sub, email, access, owner, workspace }`.
+- **The principal** is the verified pass (`sub`, `email`, `workspace`, `session`, `exp`) with `sessions` bound to that person;
+  its `access` is `owner` or `evaluator`, else `null`. `place` answers no label and no account.
+
+| Setting | Required | What it is |
+|---|---|---|
+| `SIGNIN_MODE` | yes | `cloud-only` (the pass only); anything else stops the boot |
+| `SIGNIN_PASS_ISSUER` | yes | The pinned issuer, an exact `https` origin |
+| `SIGNIN_PASS_AUD` | yes | This Studio's client id (a list keeps its first entry) |
+| `SIGNIN_PASS_JWKS_URL` | yes | The issuer's pass keys |
+| `SIGNIN_STATE_KEY_FILE`, `SIGNIN_STATE_ENV` | yes | The per-person session check: the state-read key's 0600 file, and this Studio's environment name |
+| `SIGNIN_ORIGINS` | for browsers | This Studio's own origins, comma-separated |
+| `SIGNIN_PASS_KEYS_FILE`, `SIGNIN_STATE_PERSIST_FILE` | no | Absolute paths that carry a restart through an issuer outage (`contract/signed-pass.md`) |
+| `STUDIO_FILES_ONLY` | no | `1`: everyone is files-only |
+
+A missing or malformed setting stops the boot (exit 1). `openrig-door setup` writes these settings for the Studio it composes.
+
 ## A box that never runs the rig CLI
 
 A Studio reads its seat roster from OpenRig (`rig whoami`, `rig ps`) at boot, before hooks load. A box that serves one
@@ -332,6 +365,10 @@ node tools/project-app-server.mjs --hooks /abs/hooks.mjs --app <id> --root /abs/
 - a hook's admission decides, and the headers it writes reach providers;
 - the shell, place (a `null` label included), health and child seams;
 - a hook that can't load stops the boot.
+
+`test/door-hooks.test.mjs`: the sign-in door's hooks: their settings, a pass admitting and refused (requests and upgrades),
+`SIGNIN_ORIGINS`, per-person sessions, renew and unavailable, the Files rule, the headers providers receive, a restart during an
+outage, and a public Studio booted with them (and refusing to start without the session settings).
 
 `test/shell-hook-pieces.test.mjs`: the shell's `#rail-private` slot, its sign-in renewal and the chat panel's import and
 meta.
