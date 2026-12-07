@@ -54,7 +54,8 @@ to the door:
   owner's); `evaluator` is a reviewer, who can't read the list of
   people. The door enforces these roles but never chooses them: who gets which role is the issuer's decision.
 - `workspace` is `full`, or `files` for read-only Files.
-- `exp` ends the pass: live connections close when it passes, unless a renewed pass has replaced it.
+- `exp` ends the pass: a live connection closes when the pass it was opened with expires (a terminal with 4001), and the
+  client opens it again with its renewed pass.
 
 | Step | Call | Sends | Gets back |
 |---|---|---|---|
