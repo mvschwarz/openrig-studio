@@ -73,6 +73,7 @@ to the door:
 | Register this machine | `POST /oidc/device` | `purpose=register`, `jwk` (the machine's public key), `name`, `host` (the machine's name, without a port: the Studio's, or with no Studio the daemon's), `state_key_hash` | RFC 8628's `device_code`, `user_code`, `verification_uri_complete`, `interval`, `expires_in`, and the new `client_id` |
 | Finish registering | `POST /oidc/token`, `grant_type=urn:ietf:params:oauth:grant-type:device_code`, proving the key | `device_code` | `client_id`, `state_env` (the session-state environment), and optionally `workspace_id` |
 | Say setup finished | `POST /oidc/self-hosted/ready`, proving the key | nothing more | 204 |
+| End this machine's registration | `POST /oidc/self-hosted/retire`, proving the key (its own audience) | nothing more | 204; 401 `invalid_client` when the issuer no longer has it |
 | Browser sign-in | `GET /oidc/authorize` (code flow, PKCE S256, `scope=openid email`), then `POST /oidc/token` with `grant_type=authorization_code` and `code_verifier`, proving the key | the code | `studio_token`: the pass, kept in a host-only cookie |
 | Who can open this machine | `POST /api/studio/people-list`, proving the key, with the viewer's `pass` | the pass | `{ people: [{ email, role: "owner" \| "collaborator", state: "admitted" \| "pending" }] }`; 403 when the pass no longer reads |
 | Sign out | `POST /api/studio/signout`, proving the key, with the viewer's `pass` | the pass | 204 when the person's sessions ended |
@@ -92,6 +93,7 @@ as the page where the owner chooses who can open the machine, and Studio links t
 | `openrig-door setup --issuer <url> --daemon <name> [--serve \| --funnel]` | the same with the daemon only: one entrance, no Studio |
 | `openrig-door status` | what listens where, whether each entrance reaches this door, and who can reach what |
 | `openrig-door off` | stops the door and closes its entrances; the daemon stays on loopback |
+| `openrig-door unregister` | ends this machine's registration at the sign-in service (and the devices signed in to it), then turns the door off and removes its files; when the service can't be reached, nothing changes |
 | `openrig-door login --site <name>` | signs a CLI or another machine in to a door (at its Studio's address, or with the daemon only, the daemon's), with a code you confirm in a browser |
 | `openrig-door renew --site <name> [--watch]` | renews that pass before it expires |
 | `openrig-door logout --site <name>` | signs that device out at the sign-in service, then deletes its local pass |
@@ -160,7 +162,8 @@ daemon from elsewhere signs in first: `rig` commands, the queue, pairing, and a 
 5. **Check and turn off:** `openrig-door status` says what listens where and who can reach the daemon's address.
    `openrig-door off` stops the door and closes that address; the daemon stays on `127.0.0.1`.
 
-A device signs out with `openrig-door logout --site your-mac.your-tailnet.ts.net`.
+A device signs out with `openrig-door logout --site your-mac.your-tailnet.ts.net`. To stop for good, `openrig-door unregister` ends the
+machine's registration at the sign-in service, turns the door off and removes its files.
 
 ## Files
 

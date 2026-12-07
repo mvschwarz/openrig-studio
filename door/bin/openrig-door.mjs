@@ -9,6 +9,7 @@ import {
   renew,
   logout,
   setup,
+  unregister,
   status,
   off,
 } from "../src/commands.mjs";
@@ -18,6 +19,7 @@ const USAGE = `usage:
   openrig-door setup --issuer https://<sign-in service> --daemon <name> [--serve | --funnel]    (the daemon only, no Studio)
   openrig-door status
   openrig-door off
+  openrig-door unregister    (ends this machine's registration at the sign-in service, turns the door off, removes its files)
   openrig-door register --issuer https://<sign-in service> --studio <name> [--studio-upstream core | http://127.0.0.1:<port>] [--daemon <name:port>] [--daemon-upstream http://127.0.0.1:7433] [--name <label>]
   openrig-door register --issuer https://<sign-in service> --daemon <name> [--daemon-upstream http://127.0.0.1:7433] [--name <label>]
   openrig-door serve
@@ -79,7 +81,9 @@ try {
     for (const l of r.lines) console.log(l);
     if (!r.ok) process.exit(1);
   } else if (cmd === "off") await off({ home });
-  else if (cmd === "serve") await serve({ home });
+  else if (cmd === "unregister") {
+    if (!(await unregister({ home })).ok) process.exit(1);
+  } else if (cmd === "serve") await serve({ home });
   else if (cmd === "ready") {
     const r = await ready({ home });
     for (const c of r.checks)

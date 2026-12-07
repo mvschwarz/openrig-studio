@@ -12,7 +12,14 @@ import { createDoor, ABOUT_PATH } from "./door.mjs";
 import { createSignin, START_PATH } from "./signin.mjs";
 import { keptKeysFetch } from "./persist.mjs";
 import { CORE_STUDIO, coreStudioUpstream } from "./core.mjs";
-import { startDevice, collect, refresh, reportReady, revoke } from "./device.mjs";
+import {
+  startDevice,
+  collect,
+  refresh,
+  reportReady,
+  revoke,
+  retireRegistration,
+} from "./device.mjs";
 import { fileURLToPath } from "node:url";
 import {
   unitFor,
@@ -818,6 +825,62 @@ export async function off({
   print(
     "The door is off and its addresses are closed. The daemon still listens on this machine only, so nothing else is open. To open it again: openrig-door setup",
   );
+}
+
+/**
+ * Unregister this machine: the sign-in service ends its registration (and the devices signed in to it) first, proving the machine's key,
+ * so nothing is left registered behind a machine that forgot it. Then the door turns off (off: its unit, its entrance, OpenRig's Studio given
+ * back) and its own files go (the machine key, its settings and kept keys). When the service can't be reached, nothing changes and the person
+ * is told to try again. -> { ok, unregistered?: true, already?: true }
+ */
+export async function unregister({
+  home,
+  print = console.log,
+  run = runCmd,
+  platform = process.platform,
+  fetchImpl = fetch,
+}) {
+  const f = files(home);
+  if (!fs.existsSync(f.config)) {
+    print("This machine's door isn't registered here: there's nothing to unregister.");
+    return { ok: true, unregistered: true, already: true };
+  }
+  const c = readConfig(f.config),
+    mk = machineKey(f.machineKey);
+  const got = await retireRegistration({
+    issuer: c.issuer,
+    clientId: c.client,
+    key: mk.key,
+    kid: mk.kid,
+    fetchImpl,
+  });
+  if (got === "failed") {
+    print(
+      "Couldn't reach the sign-in service to end this machine's registration. Nothing was changed; try again in a minute.",
+    );
+    return { ok: false };
+  }
+  await off({ home, print, run, platform });
+  for (const p of [
+    f.config,
+    f.machineKey,
+    f.stateKey,
+    f.flowKey,
+    f.issuerKeys,
+    f.statements,
+    path.join(home, "studio-door.json"),
+    path.join(home, "studio-statements.json"),
+  ]) {
+    try {
+      fs.unlinkSync(p);
+    } catch {}
+  }
+  print(
+    got === "retired"
+      ? `This machine is no longer registered at ${c.issuer}: its registration and the devices signed in to it have ended, and this door's files are removed. To set it up again: openrig-door setup`
+      : `The sign-in service no longer had this machine, so its registration had already ended. This door's files are removed. To set it up again: openrig-door setup`,
+  );
+  return { ok: true, unregistered: true, ...(got === "gone" ? { already: true } : {}) };
 }
 
 // ---- the Studio behind the door: Core's own Studio composed for sign-in (studio.environment_file) --------------------------------------

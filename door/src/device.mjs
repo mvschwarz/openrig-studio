@@ -173,3 +173,47 @@ export async function reportReady({
   });
   return r.status === 204;
 }
+
+/**
+ * End this machine's registration at the sign-in service, proving the machine's key (its own audience, so no other assertion can).
+ * -> "retired" (204), "gone" (401 invalid_client: the service no longer has this machine, so it's already retired or was never
+ * registered there), or "failed" (no answer, or any other answer: nothing changed, try again).
+ */
+export async function retireRegistration({
+  issuer,
+  clientId,
+  key,
+  kid,
+  fetchImpl = fetch,
+  now = Date.now,
+}) {
+  const url = `${issuer}/oidc/self-hosted/retire`;
+  let r;
+  try {
+    r = await fetchImpl(url, {
+      method: "POST",
+      redirect: "error",
+      signal: AbortSignal.timeout(15_000),
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: form({
+        client_id: clientId,
+        client_assertion_type: ASSERTION_TYPE,
+        client_assertion: clientAssertion({
+          clientId,
+          aud: url,
+          key,
+          kid,
+          nowS: Math.floor(now() / 1000),
+        }),
+      }),
+    });
+  } catch {
+    return "failed";
+  }
+  if (r.status === 204) return "retired";
+  if (r.status === 401) {
+    const j = await r.json().catch(() => null);
+    if (j?.error === "invalid_client") return "gone";
+  }
+  return "failed";
+}
