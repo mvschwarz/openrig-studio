@@ -113,6 +113,10 @@ still asks the issuer, and only if the issuer doesn't answer does a seed stand, 
 pass's `exp`. The issuer's first answer replaces the seed. A record older than 8 hours, one for another issuer, client or environment,
 or a file that isn't the Studio user's own private regular file is ignored. Without `persistFile`, a restart forgets who was seen.
 
+Everyone held live is asked about again on the Studio's own asks, after the people with open streams, at most once per poll window.
+So someone idle who signs out elsewhere is learned at the next ask, and isn't carried into an outage, or saved, as live. A sign-out
+made while nobody at all uses the Studio is learned at its next ask.
+
 The pass keys need the same care, since a restarted Studio has none in memory. `lib/signed-pass/kept-keys.mjs` `keptKeysFetch(file)` wraps
 the verifier's `fetchImpl`. Every good key set is saved, held to `persistFile`'s standard: an exclusive-create temporary name, 0600, then
 renamed into place. A keys fetch that fails is answered from the saved set while it's younger than 8 hours. The live set always replaces

@@ -694,6 +694,8 @@ test("a check decides from the record its answer was applied to, even with more 
   d.tick(6000);
   // More people than the table keeps (ids this issuer never mints, so they're answered here, without a request).
   await d.state.refresh(Array.from({ length: 4100 }, (_, i) => `x${i}`));
+  // The owner, held live, rode along on that ask; past its window, the check asks again.
+  d.tick(6000);
   d.people.set(OWNER, { live: false });
   assert.deepEqual(await d.state.check(OWNER, EPOCH_A), { ok: false, reason: "session ended" });
 });
@@ -1209,4 +1211,40 @@ test("answerWhileFailing never admits a known sign-out, a renewed epoch, or anyo
   await r.d.advance(0);
   assert.notDeepEqual(renewed, { ok: true, stale: true });
   await r.d.advance(10_000);
+});
+
+test("someone idle who signs out elsewhere is learned on another person's ask: never carried into an outage, or saved for a restart, as live", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "signed-pass-")),
+    file = path.join(dir, "sessions.json");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const d = driven(t, {}, { persistFile: file, answerWhileFailing: true });
+  for (const [sub, epoch] of [
+    [COLLEAGUE, EPOCH_B],
+    [OWNER, EPOCH_A],
+  ]) {
+    const c = d.state.check(sub, epoch);
+    await d.advance(0);
+    assert.deepEqual(await c, { ok: true });
+  }
+  // The colleague signs out elsewhere and leaves: no page open here, no request of their own.
+  d.people.set(COLLEAGUE, { live: false });
+  await d.advance(6_000);
+  const o = d.state.check(OWNER, EPOCH_A);
+  await d.advance(0);
+  assert.deepEqual(await o, { ok: true });
+  assert.ok(
+    d.h.asked.some((q) => q.subs.includes(COLLEAGUE)),
+    "the idle colleague rode along on the owner's ask",
+  );
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(file, "utf8")).subjects.map((s) => s.sub),
+    [OWNER],
+    "only the owner is saved as live",
+  );
+  // Then the issuer hangs: the colleague's old pass is refused, not admitted by the outage rule.
+  d.h.statesDelay = 1e9;
+  await d.advance(6_000);
+  const c = d.state.check(COLLEAGUE, EPOCH_B);
+  await d.advance(10_000);
+  assert.equal((await c).ok, false);
 });
