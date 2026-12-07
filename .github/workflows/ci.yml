@@ -33,3 +33,8 @@ jobs:
       - run: npm run check:comments
       - run: npm test
       - run: npm pack --dry-run
+      # The door is its own package, on the published @openrig/studio it names (door/package.json); its tests run here too.
+      - run: npm install --no-audit --no-fund
+        working-directory: door
+      - run: npm test
+        working-directory: door

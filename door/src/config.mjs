@@ -7,7 +7,8 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 
-export const homeDir = (env = process.env) => path.resolve(env.OPENRIG_DOOR_HOME || path.join(os.homedir(), ".openrig", "door"));
+export const homeDir = (env = process.env) =>
+  path.resolve(env.OPENRIG_DOOR_HOME || path.join(os.homedir(), ".openrig", "door"));
 export const files = (home) => ({
   config: path.join(home, "config.json"),
   machineKey: path.join(home, "machine-key.pem"),
@@ -21,7 +22,8 @@ export function ensureHome(home) {
   fs.mkdirSync(home, { recursive: true, mode: 0o700 });
   const st = fs.lstatSync(home);
   if (!st.isDirectory()) throw new Error(`${home} isn't a folder`);
-  if (typeof process.getuid === "function" && st.uid !== process.getuid()) throw new Error(`${home} belongs to another user`);
+  if (typeof process.getuid === "function" && st.uid !== process.getuid())
+    throw new Error(`${home} belongs to another user`);
   if (st.mode & 0o077) fs.chmodSync(home, 0o700);
   return home;
 }
@@ -36,7 +38,8 @@ export function readPrivate(file) {
   const st = fs.lstatSync(file);
   if (!st.isFile()) throw new Error(`${file} must be a regular file`);
   if (st.mode & 0o077) throw new Error(`${file} must be mode 0600`);
-  if (typeof process.getuid === "function" && st.uid !== process.getuid()) throw new Error(`${file} belongs to another user`);
+  if (typeof process.getuid === "function" && st.uid !== process.getuid())
+    throw new Error(`${file} belongs to another user`);
   return fs.readFileSync(file, "utf8");
 }
 
@@ -51,11 +54,18 @@ export function machineKey(file, { create = false } = {}) {
   return keyFromPem(readPrivate(file));
 }
 export function keyFromPem(pem) {
-  const key = crypto.createPrivateKey(pem), j = crypto.createPublicKey(key).export({ format: "jwk" });
+  const key = crypto.createPrivateKey(pem),
+    j = crypto.createPublicKey(key).export({ format: "jwk" });
   const jwk = { kty: "EC", crv: "P-256", x: j.x, y: j.y };
   return { key, jwk, kid: thumbprint(jwk) };
 }
-export const thumbprint = (jwk) => b64u(crypto.createHash("sha256").update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y })).digest());
+export const thumbprint = (jwk) =>
+  b64u(
+    crypto
+      .createHash("sha256")
+      .update(JSON.stringify({ crv: jwk.crv, kty: jwk.kty, x: jwk.x, y: jwk.y }))
+      .digest(),
+  );
 /** A random secret kept in a file (made once). */
 export function secretFile(file, { create = false, bytes = 32 } = {}) {
   if (!fs.existsSync(file)) {
@@ -69,7 +79,9 @@ export const stateKeyHash = (k) => crypto.createHash("sha256").update(k).digest(
 
 export function readConfig(file) {
   const c = JSON.parse(readPrivate(file));
-  for (const k of ["issuer", "client", "stateEnv", "hosts", "upstreams", "listen"]) if (!c[k]) throw new Error(`the door's configuration has no ${k}: run openrig-door register again`);
+  for (const k of ["issuer", "client", "stateEnv", "hosts", "upstreams", "listen"])
+    if (!c[k])
+      throw new Error(`the door's configuration has no ${k}: run openrig-door register again`);
   return c;
 }
 export const writeConfig = (file, c) => writePrivate(file, JSON.stringify(c, null, 2) + "\n");

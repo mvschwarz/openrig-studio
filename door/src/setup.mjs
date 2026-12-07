@@ -11,14 +11,27 @@ import { execFile } from "node:child_process";
 export const LABEL = "ai.openrig.door";
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 /** Run a command (argv, no shell). -> { code, out } */
-export const runCmd = (file, argv, { timeout = 20_000 } = {}) => new Promise((resolve) => {
-  execFile(file, argv, { timeout, maxBuffer: 4 << 20 }, (err, stdout, stderr) => resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, out: String(stdout || stderr || "") }));
-});
+export const runCmd = (file, argv, { timeout = 20_000 } = {}) =>
+  new Promise((resolve) => {
+    execFile(file, argv, { timeout, maxBuffer: 4 << 20 }, (err, stdout, stderr) =>
+      resolve({
+        code: err ? (typeof err.code === "number" ? err.code : 1) : 0,
+        out: String(stdout || stderr || ""),
+      }),
+    );
+  });
 
 /** The supervisor unit for this platform. -> { kind: 'launchd'|'systemd', file, text } */
-export function unitFor({ platform = process.platform, node = process.execPath, bin, home, userHome = os.homedir() }) {
+export function unitFor({
+  platform = process.platform,
+  node = process.execPath,
+  bin,
+  home,
+  userHome = os.homedir(),
+}) {
   if (platform === "darwin") {
-    const file = path.join(userHome, "Library", "LaunchAgents", `${LABEL}.plist`), log = path.join(userHome, "Library", "Logs", "openrig-door.log");
+    const file = path.join(userHome, "Library", "LaunchAgents", `${LABEL}.plist`),
+      log = path.join(userHome, "Library", "Logs", "openrig-door.log");
     const text = `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -60,11 +73,15 @@ export async function installUnit(u, { run = runCmd, uid = process.getuid?.() } 
   fs.mkdirSync(path.dirname(u.file), { recursive: true });
   fs.writeFileSync(u.file, u.text, { mode: 0o644 });
   if (u.kind === "launchd") {
-    await run("launchctl", ["bootout", `gui/${uid}/${LABEL}`]);   // a previous one, if any
+    await run("launchctl", ["bootout", `gui/${uid}/${LABEL}`]); // a previous one, if any
     const r = await run("launchctl", ["bootstrap", `gui/${uid}`, u.file]);
     if (r.code !== 0) throw new Error(`launchd didn't start the door: ${r.out.trim()}`);
   } else {
-    for (const argv of [["--user", "daemon-reload"], ["--user", "enable", "--now", "openrig-door.service"], ["--user", "restart", "openrig-door.service"]]) {
+    for (const argv of [
+      ["--user", "daemon-reload"],
+      ["--user", "enable", "--now", "openrig-door.service"],
+      ["--user", "restart", "openrig-door.service"],
+    ]) {
       const r = await run("systemctl", argv);
       if (r.code !== 0) throw new Error(`systemd didn't start the door: ${r.out.trim()}`);
     }
@@ -73,26 +90,50 @@ export async function installUnit(u, { run = runCmd, uid = process.getuid?.() } 
 /** Stop the door and remove its unit. */
 export async function removeUnit(u, { run = runCmd, uid = process.getuid?.() } = {}) {
   if (u.kind === "launchd") await run("launchctl", ["bootout", `gui/${uid}/${LABEL}`]);
-  else { await run("systemctl", ["--user", "disable", "--now", "openrig-door.service"]); }
-  try { fs.unlinkSync(u.file); } catch {}
+  else {
+    await run("systemctl", ["--user", "disable", "--now", "openrig-door.service"]);
+  }
+  try {
+    fs.unlinkSync(u.file);
+  } catch {}
   if (u.kind === "systemd") await run("systemctl", ["--user", "daemon-reload"]);
 }
 
-const portOf = (name) => (/:(\d+)$/.exec(name)?.[1] ?? "443");
+const portOf = (name) => /:(\d+)$/.exec(name)?.[1] ?? "443";
 const bare = (name) => name.replace(/:\d+$/, "");
 /** The Tailscale commands that carry each address to its door listener: Serve (tailnet only) or Funnel (public, chosen explicitly). */
-export const entranceCommands = (config, { funnel = false } = {}) => ["studio", "daemon"].map((to) =>
-  [funnel ? "funnel" : "serve", "--bg", "--yes", `--https=${portOf(config.hosts[to])}`, `http://${config.listen[to]}`]);
-export const entranceOffCommands = (config) => ["studio", "daemon"].flatMap((to) => [["funnel", `--https=${portOf(config.hosts[to])}`, "off"], ["serve", `--https=${portOf(config.hosts[to])}`, "off"]]);
+export const entranceCommands = (config, { funnel = false } = {}) =>
+  ["studio", "daemon"].map((to) => [
+    funnel ? "funnel" : "serve",
+    "--bg",
+    "--yes",
+    `--https=${portOf(config.hosts[to])}`,
+    `http://${config.listen[to]}`,
+  ]);
+export const entranceOffCommands = (config) =>
+  ["studio", "daemon"].flatMap((to) => [
+    ["funnel", `--https=${portOf(config.hosts[to])}`, "off"],
+    ["serve", `--https=${portOf(config.hosts[to])}`, "off"],
+  ]);
 
 /** What Tailscale serves here, or null when it can't be read. -> { web: { 'name:port': proxy }, funnel: Set<'name:port'> } */
 export async function readTailscale({ run = runCmd } = {}) {
   const r = await run("tailscale", ["serve", "status", "--json"]);
   if (r.code !== 0) return null;
-  let j; try { j = JSON.parse(r.out || "{}"); } catch { return null; }
+  let j;
+  try {
+    j = JSON.parse(r.out || "{}");
+  } catch {
+    return null;
+  }
   const web = {};
-  for (const [hp, v] of Object.entries(j.Web ?? {})) web[hp.toLowerCase()] = v?.Handlers?.["/"]?.Proxy ?? "";
-  const funnel = new Set(Object.entries(j.AllowFunnel ?? {}).filter(([, on]) => on).map(([hp]) => hp.toLowerCase()));
+  for (const [hp, v] of Object.entries(j.Web ?? {}))
+    web[hp.toLowerCase()] = v?.Handlers?.["/"]?.Proxy ?? "";
+  const funnel = new Set(
+    Object.entries(j.AllowFunnel ?? {})
+      .filter(([, on]) => on)
+      .map(([hp]) => hp.toLowerCase()),
+  );
   return { web, funnel };
 }
 
@@ -104,18 +145,56 @@ export function exposure({ config, ts, coreBind, studioUrl = null }) {
   const lines = [];
   let ok = true;
   for (const to of ["studio", "daemon"]) {
-    const name = config.hosts[to], hp = `${bare(name)}:${portOf(name)}`, url = `https://${name}/`, what = to === "studio" ? "the Studio" : "the OpenRig daemon";
-    if (!ts) { lines.push(`${url} (${what}): can't tell who can reach it (Tailscale's settings couldn't be read). If you use your own proxy, it must send this address to http://${config.listen[to]} only.`); continue; }
+    const name = config.hosts[to],
+      hp = `${bare(name)}:${portOf(name)}`,
+      url = `https://${name}/`,
+      what = to === "studio" ? "the Studio" : "the OpenRig daemon";
+    if (!ts) {
+      lines.push(
+        `${url} (${what}): can't tell who can reach it (Tailscale's settings couldn't be read). If you use your own proxy, it must send this address to http://${config.listen[to]} only.`,
+      );
+      continue;
+    }
     const proxy = ts.web[hp];
-    if (!proxy) { lines.push(`${url} (${what}): not set up on Tailscale.`); ok = false; continue; }
-    if (proxy.replace(/\/+$/, "") !== `http://${config.listen[to]}`) { lines.push(`${url} (${what}): Tailscale sends it to ${proxy}, not to the door. Anyone who can reach it skips sign-in.`); ok = false; continue; }
-    lines.push(`${url} (${what}): through the door; reachable from ${ts.funnel.has(hp) ? "the public internet (Funnel)" : "your tailnet only"}. Only people you add get in.`);
+    if (!proxy) {
+      lines.push(`${url} (${what}): not set up on Tailscale.`);
+      ok = false;
+      continue;
+    }
+    if (proxy.replace(/\/+$/, "") !== `http://${config.listen[to]}`) {
+      lines.push(
+        `${url} (${what}): Tailscale sends it to ${proxy}, not to the door. Anyone who can reach it skips sign-in.`,
+      );
+      ok = false;
+      continue;
+    }
+    lines.push(
+      `${url} (${what}): through the door; reachable from ${ts.funnel.has(hp) ? "the public internet (Funnel)" : "your tailnet only"}. Only people you add get in.`,
+    );
   }
   // Anything else Tailscale sends straight to Core or the Studio skips the door.
   for (const [hp, proxy] of Object.entries(ts?.web ?? {}))
-    for (const to of ["studio", "daemon"]) if ([config.upstreams[to], to === "studio" ? studioUrl : null].includes(proxy.replace(/\/+$/, ""))) { lines.push(`https://${hp}/ goes straight to ${to === "studio" ? "the Studio" : "the daemon"}, skipping sign-in. Turn it off: tailscale serve --https=${hp.split(":")[1]} off`); ok = false; }
-  if (coreBind === null) lines.push("The daemon's own listening address can't be read: check it with rig config get daemon.host (it should be 127.0.0.1).");
-  else if (!["127.0.0.1", "localhost", "::1"].includes(coreBind)) { lines.push(`The daemon also listens on ${coreBind || "this machine's tailnet address"}: anyone who can reach that skips sign-in. Setup sets it to 127.0.0.1.`); ok = false; }
+    for (const to of ["studio", "daemon"])
+      if (
+        [config.upstreams[to], to === "studio" ? studioUrl : null].includes(
+          proxy.replace(/\/+$/, ""),
+        )
+      ) {
+        lines.push(
+          `https://${hp}/ goes straight to ${to === "studio" ? "the Studio" : "the daemon"}, skipping sign-in. Turn it off: tailscale serve --https=${hp.split(":")[1]} off`,
+        );
+        ok = false;
+      }
+  if (coreBind === null)
+    lines.push(
+      "The daemon's own listening address can't be read: check it with rig config get daemon.host (it should be 127.0.0.1).",
+    );
+  else if (!["127.0.0.1", "localhost", "::1"].includes(coreBind)) {
+    lines.push(
+      `The daemon also listens on ${coreBind || "this machine's tailnet address"}: anyone who can reach that skips sign-in. Setup sets it to 127.0.0.1.`,
+    );
+    ok = false;
+  }
   return { lines, ok };
 }
 
@@ -123,25 +202,37 @@ export function exposure({ config, ts, coreBind, studioUrl = null }) {
 /** The oldest Apps that works behind a door: before 0.2.109 Apps take any loopback request as the owner, and behind a door every request is
  *  one; 0.2.109 refuses the Studio's own Files reads. */
 export const APPS_FLOOR = "0.2.110";
-const parts = (v) => String(v ?? "").replace(/^v/, "").split(/[.+-]/).slice(0, 3).map((x) => Number(x));
+const parts = (v) =>
+  String(v ?? "")
+    .replace(/^v/, "")
+    .split(/[.+-]/)
+    .slice(0, 3)
+    .map((x) => Number(x));
 /** Is this Apps version at or past the floor? Unknown or malformed: no (setup refuses rather than guesses). */
 export function appsSafe(version, floor = APPS_FLOOR) {
-  const a = parts(version), b = parts(floor);
+  const a = parts(version),
+    b = parts(floor);
   if (a.length < 3 || a.some((x) => !Number.isInteger(x) || x < 0)) return false;
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i];
-  return !/^v?\d+\.\d+\.\d+-/.test(String(version));   // a prerelease of the floor comes before it
+  return !/^v?\d+\.\d+\.\d+-/.test(String(version)); // a prerelease of the floor comes before it
 }
 /**
  * The env the Studio process needs behind this door, exactly the Studio's sign-in list. The Studio checks the pass itself too (the door forwards
  * it), polls the same people's states with the same state key (its own persist file, never the door's), and reads only Core's loopback daemon.
  * @param {{ config: any, stateKeyFile: string, studioPersistFile: string, daemonUrl?: string }} o
  */
-export function studioEnv({ config, stateKeyFile, studioPersistFile, daemonUrl = config.upstreams.daemon }) {
-  if (!path.isAbsolute(stateKeyFile) || !path.isAbsolute(studioPersistFile)) throw new Error("the Studio's key and persist files are absolute paths");
+export function studioEnv({
+  config,
+  stateKeyFile,
+  studioPersistFile,
+  daemonUrl = config.upstreams.daemon,
+}) {
+  if (!path.isAbsolute(stateKeyFile) || !path.isAbsolute(studioPersistFile))
+    throw new Error("the Studio's key and persist files are absolute paths");
   return {
     SIGNIN_MODE: "cloud-only",
     SIGNIN_PASS_ISSUER: config.issuer,
-    SIGNIN_PASS_AUD: config.client,                         // the first (only) entry is the door's client: the pass's aud
+    SIGNIN_PASS_AUD: config.client, // the first (only) entry is the door's client: the pass's aud
     SIGNIN_PASS_JWKS_URL: `${config.issuer}/oidc/jwks`,
     SIGNIN_STATE_ENV: config.stateEnv,
     SIGNIN_STATE_KEY_FILE: stateKeyFile,
@@ -149,15 +240,26 @@ export function studioEnv({ config, stateKeyFile, studioPersistFile, daemonUrl =
     SIGNIN_ORIGINS: `https://${config.hosts.studio}`,
     STUDIO_HOSTS_DAEMON: daemonUrl,
     STUDIO_COLLAB_BOX: daemonUrl,
-    ...(/^wsp[a-z2-7]{26}$/.test(config.workspaceId ?? "") ? { STUDIO_PEOPLE_URL: `${config.issuer}/account/people?ws=${encodeURIComponent(config.workspaceId)}` } : {}),
+    ...(/^wsp[a-z2-7]{26}$/.test(config.workspaceId ?? "")
+      ? {
+          STUDIO_PEOPLE_URL: `${config.issuer}/account/people?ws=${encodeURIComponent(config.workspaceId)}`,
+        }
+      : {}),
   };
 }
 /** What must NOT be in the Studio's env behind a door: the local-owner switch, and the hosted box profile. -> problems (empty: fine). */
 export function studioEnvProblems(env) {
   const out = [];
-  if (env.STUDIO_LOCAL_OWNER) out.push("STUDIO_LOCAL_OWNER is set: behind a door it would make every admitted person the owner. Remove it.");
-  if (String(env.STUDIO_PROFILE ?? "") === "customer") out.push("STUDIO_PROFILE=customer turns on the hosted box rules. Remove it on your own machine.");
-  if (env.SIGNIN_MODE && env.SIGNIN_MODE !== "cloud-only") out.push(`SIGNIN_MODE=${env.SIGNIN_MODE}: behind this door it is cloud-only.`);
+  if (env.STUDIO_LOCAL_OWNER)
+    out.push(
+      "STUDIO_LOCAL_OWNER is set: behind a door it would make every admitted person the owner. Remove it.",
+    );
+  if (String(env.STUDIO_PROFILE ?? "") === "customer")
+    out.push(
+      "STUDIO_PROFILE=customer turns on the hosted box rules. Remove it on your own machine.",
+    );
+  if (env.SIGNIN_MODE && env.SIGNIN_MODE !== "cloud-only")
+    out.push(`SIGNIN_MODE=${env.SIGNIN_MODE}: behind this door it is cloud-only.`);
   return out;
 }
 
@@ -170,32 +272,71 @@ const LOOPBACK = new Set(["127.0.0.1", "::1", "localhost", "[::1]"]);
 export async function listenersOn(port, { run = runCmd, platform = process.platform } = {}) {
   if (platform === "darwin") {
     const r = await run("lsof", ["-nP", `-iTCP:${port}`, "-sTCP:LISTEN", "-F", "n"]);
-    if (r.code !== 0 && !r.out.trim()) return r.code === 1 ? [] : null;   // lsof exits 1 when nothing matches
-    return [...new Set(r.out.split("\n").filter((l) => l.startsWith("n")).map((l) => l.slice(1).replace(/:\d+$/, "")))];
+    if (r.code !== 0 && !r.out.trim()) return r.code === 1 ? [] : null; // lsof exits 1 when nothing matches
+    return [
+      ...new Set(
+        r.out
+          .split("\n")
+          .filter((l) => l.startsWith("n"))
+          .map((l) => l.slice(1).replace(/:\d+$/, "")),
+      ),
+    ];
   }
   if (platform === "linux") {
     const r = await run("ss", ["-Hltn", `sport = :${port}`]);
     if (r.code !== 0) return null;
-    return [...new Set(r.out.split("\n").map((l) => l.trim().split(/\s+/)[3]).filter(Boolean).map((a) => a.replace(/:\d+$/, "")))];
+    return [
+      ...new Set(
+        r.out
+          .split("\n")
+          .map((l) => l.trim().split(/\s+/)[3])
+          .filter(Boolean)
+          .map((a) => a.replace(/:\d+$/, "")),
+      ),
+    ];
   }
   return null;
 }
 /** Lines about the daemon's listeners: on this machine only, or reachable from elsewhere (skipping the door), or can't tell. */
 export function listenerLines(addrs, port) {
-  if (addrs === null) return { ok: false, lines: [`Can't read what listens on port ${port}: check that the daemon listens on 127.0.0.1 only.`] };
-  if (!addrs.length) return { ok: false, lines: [`Nothing listens on port ${port} yet: start the daemon (OPENRIG_BIND_HOST=127.0.0.1).`] };
+  if (addrs === null)
+    return {
+      ok: false,
+      lines: [
+        `Can't read what listens on port ${port}: check that the daemon listens on 127.0.0.1 only.`,
+      ],
+    };
+  if (!addrs.length)
+    return {
+      ok: false,
+      lines: [
+        `Nothing listens on port ${port} yet: start the daemon (OPENRIG_BIND_HOST=127.0.0.1).`,
+      ],
+    };
   const wide = addrs.filter((a) => !LOOPBACK.has(a));
   return wide.length
-    ? { ok: false, lines: [`The daemon also listens on ${wide.join(", ")}: anyone who can reach that skips sign-in. Restart it with OPENRIG_BIND_HOST=127.0.0.1.`] }
+    ? {
+        ok: false,
+        lines: [
+          `The daemon also listens on ${wide.join(", ")}: anyone who can reach that skips sign-in. Restart it with OPENRIG_BIND_HOST=127.0.0.1.`,
+        ],
+      }
     : { ok: true, lines: [`The daemon listens on this machine only (port ${port}).`] };
 }
 /** The daemon's settings for its HTTPS names (Core's config keys, read at its start). -> lines; a Core without the keys says so. */
 export async function daemonNames(config, { run = runCmd } = {}) {
   const lines = [];
   const studioName = config.hosts.studio.replace(/:\d+$/, "");
-  for (const [key, value] of [["daemon.allowed_hosts", studioName], ["daemon.allowed_origins", `https://${config.hosts.studio}`]]) {
+  for (const [key, value] of [
+    ["daemon.allowed_hosts", studioName],
+    ["daemon.allowed_origins", `https://${config.hosts.studio}`],
+  ]) {
     const r = await run("rig", ["config", "set", key, value]);
-    lines.push(r.code === 0 ? `The daemon accepts ${value} (${key}).` : `This OpenRig can't save ${key} yet: update OpenRig, or start the daemon with ${key === "daemon.allowed_hosts" ? "OPENRIG_ALLOWED_HOSTS" : "OPENRIG_ALLOWED_ORIGINS"}=${value}.`);
+    lines.push(
+      r.code === 0
+        ? `The daemon accepts ${value} (${key}).`
+        : `This OpenRig can't save ${key} yet: update OpenRig, or start the daemon with ${key === "daemon.allowed_hosts" ? "OPENRIG_ALLOWED_HOSTS" : "OPENRIG_ALLOWED_ORIGINS"}=${value}.`,
+    );
   }
   return lines;
 }
@@ -207,12 +348,28 @@ export async function daemonNames(config, { run = runCmd } = {}) {
 export const DAEMON_LABEL = "local.openrig.daemon";
 export const DAEMON_DROPIN = "openrig-door.conf";
 /** The documented unit, with the door's one addition. -> { kind, file, text } */
-export function daemonUnitFor({ platform = process.platform, node = process.execPath, entry, openrigHome, port = 7433, pathEnv = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", userHome = os.homedir(), reverseEntrance = "http://127.0.0.1:9441" }) {
-  if (!path.isAbsolute(entry) || !path.isAbsolute(openrigHome)) throw new Error("the daemon entry and OpenRig's home are absolute paths");
+export function daemonUnitFor({
+  platform = process.platform,
+  node = process.execPath,
+  entry,
+  openrigHome,
+  port = 7433,
+  pathEnv = process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+  userHome = os.homedir(),
+  reverseEntrance = "http://127.0.0.1:9441",
+}) {
+  if (!path.isAbsolute(entry) || !path.isAbsolute(openrigHome))
+    throw new Error("the daemon entry and OpenRig's home are absolute paths");
   const log = path.join(openrigHome, "daemon.log");
   // OPENRIG_REVERSE_ENTRANCE (dev3's C4 seam): a paired home's frames reach this daemon through the door's daemon listener, never the raw
   // one. Kept when the door is turned off, so the reverse channel then fails closed instead of reopening.
-  const env = { OPENRIG_HOME: openrigHome, OPENRIG_PORT: String(port), OPENRIG_BIND_HOST: "127.0.0.1", OPENRIG_REVERSE_ENTRANCE: reverseEntrance, PATH: pathEnv };
+  const env = {
+    OPENRIG_HOME: openrigHome,
+    OPENRIG_PORT: String(port),
+    OPENRIG_BIND_HOST: "127.0.0.1",
+    OPENRIG_REVERSE_ENTRANCE: reverseEntrance,
+    PATH: pathEnv,
+  };
   if (platform === "darwin") {
     const file = path.join(userHome, "Library", "LaunchAgents", `${DAEMON_LABEL}.plist`);
     const text = `<?xml version="1.0" encoding="UTF-8"?>
@@ -220,7 +377,9 @@ export function daemonUnitFor({ platform = process.platform, node = process.exec
 <plist version="1.0"><dict>
   <key>Label</key><string>${DAEMON_LABEL}</string>
   <key>ProgramArguments</key><array><string>${xml(node)}</string><string>${xml(entry)}</string></array>
-  <key>EnvironmentVariables</key><dict>${Object.entries(env).map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`).join("")}</dict>
+  <key>EnvironmentVariables</key><dict>${Object.entries(env)
+    .map(([k, v]) => `<key>${k}</key><string>${xml(v)}</string>`)
+    .join("")}</dict>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>
   <key>AbandonProcessGroup</key><true/>
@@ -239,7 +398,9 @@ Description=OpenRig daemon
 [Service]
 Type=exec
 ExecStart=${q(node)} ${q(entry)}
-${Object.entries(env).map(([k, v]) => `Environment=${q(`${k}=${v}`)}`).join("\n")}
+${Object.entries(env)
+  .map(([k, v]) => `Environment=${q(`${k}=${v}`)}`)
+  .join("\n")}
 Restart=on-failure
 RestartPreventExitStatus=69
 KillMode=process
@@ -257,37 +418,70 @@ WantedBy=default.target
  * Make sure the daemon runs supervised, on loopback. -> { lines, ok, installed?: boolean }. Never stops a running daemon itself: one
  * started by hand is the person's to stop (seats keep running across it), and two daemons would fight over the port.
  */
-export async function ensureDaemonSupervised({ unit, run = runCmd, uid = process.getuid?.(), daemonRunningUnsupervised = false, reverseEntrance = "http://127.0.0.1:9441" }) {
+export async function ensureDaemonSupervised({
+  unit,
+  run = runCmd,
+  uid = process.getuid?.(),
+  daemonRunningUnsupervised = false,
+  reverseEntrance = "http://127.0.0.1:9441",
+}) {
   const lines = [];
   if (unit.kind === "systemd") {
     if (fs.existsSync(unit.file)) {
       const dir = `${unit.file}.d`;
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, DAEMON_DROPIN), `[Service]\nEnvironment="OPENRIG_BIND_HOST=127.0.0.1"\nEnvironment="OPENRIG_REVERSE_ENTRANCE=${reverseEntrance}"\n`, { mode: 0o644 });
+      fs.writeFileSync(
+        path.join(dir, DAEMON_DROPIN),
+        `[Service]\nEnvironment="OPENRIG_BIND_HOST=127.0.0.1"\nEnvironment="OPENRIG_REVERSE_ENTRANCE=${reverseEntrance}"\n`,
+        { mode: 0o644 },
+      );
       await run("systemctl", ["--user", "daemon-reload"]);
       const r = await run("systemctl", ["--user", "restart", "openrig-daemon.service"]);
-      lines.push(r.code === 0 ? "Your daemon's unit now starts it on this machine only (a drop-in), and it restarted." : `Your daemon's unit has the drop-in, but it didn't restart: ${r.out.trim()}`);
+      lines.push(
+        r.code === 0
+          ? "Your daemon's unit now starts it on this machine only (a drop-in), and it restarted."
+          : `Your daemon's unit has the drop-in, but it didn't restart: ${r.out.trim()}`,
+      );
       return { ok: r.code === 0, lines };
     }
   } else if (fs.existsSync(unit.file)) {
     const text = fs.readFileSync(unit.file, "utf8");
-    const has = /OPENRIG_BIND_HOST<\/key>\s*<string>127\.0\.0\.1</.test(text) && text.includes(`<key>OPENRIG_REVERSE_ENTRANCE</key><string>${reverseEntrance}</string>`);
-    if (!has) lines.push(`Your daemon's launchd agent (${unit.file}) needs OPENRIG_BIND_HOST=127.0.0.1 and OPENRIG_REVERSE_ENTRANCE=${reverseEntrance} in its EnvironmentVariables; then reload it: launchctl bootout gui/${uid}/${DAEMON_LABEL} and launchctl bootstrap gui/${uid} ${unit.file}`);
+    const has =
+      /OPENRIG_BIND_HOST<\/key>\s*<string>127\.0\.0\.1</.test(text) &&
+      text.includes(`<key>OPENRIG_REVERSE_ENTRANCE</key><string>${reverseEntrance}</string>`);
+    if (!has)
+      lines.push(
+        `Your daemon's launchd agent (${unit.file}) needs OPENRIG_BIND_HOST=127.0.0.1 and OPENRIG_REVERSE_ENTRANCE=${reverseEntrance} in its EnvironmentVariables; then reload it: launchctl bootout gui/${uid}/${DAEMON_LABEL} and launchctl bootstrap gui/${uid} ${unit.file}`,
+      );
     else lines.push("Your daemon's launchd agent starts it on this machine only.");
     return { ok: has, lines };
   }
   if (daemonRunningUnsupervised) {
-    lines.push("The daemon is running without a supervisor. Stop it (rig daemon stop: your agents keep running), then run setup again so it restarts on this machine only, supervised.");
+    lines.push(
+      "The daemon is running without a supervisor. Stop it (rig daemon stop: your agents keep running), then run setup again so it restarts on this machine only, supervised.",
+    );
     return { ok: false, lines };
   }
   fs.mkdirSync(path.dirname(unit.file), { recursive: true });
   fs.writeFileSync(unit.file, unit.text, { mode: 0o644 });
-  const steps = unit.kind === "systemd"
-    ? [["systemctl", ["--user", "daemon-reload"]], ["systemctl", ["--user", "enable", "--now", "openrig-daemon.service"]]]
-    : [["launchctl", ["bootstrap", `gui/${uid}`, unit.file]]];
-  for (const [f, a] of steps) { const r = await run(f, a); if (r.code !== 0) { lines.push(`The daemon's ${unit.kind} unit is written but didn't start: ${r.out.trim()}`); return { ok: false, lines, installed: true }; } }
-  lines.push(unit.kind === "systemd"
-    ? "The daemon now runs supervised, on this machine only. So it keeps running when you log out: loginctl enable-linger \"$USER\""
-    : "The daemon now runs supervised, on this machine only (it starts when you log in).");
+  const steps =
+    unit.kind === "systemd"
+      ? [
+          ["systemctl", ["--user", "daemon-reload"]],
+          ["systemctl", ["--user", "enable", "--now", "openrig-daemon.service"]],
+        ]
+      : [["launchctl", ["bootstrap", `gui/${uid}`, unit.file]]];
+  for (const [f, a] of steps) {
+    const r = await run(f, a);
+    if (r.code !== 0) {
+      lines.push(`The daemon's ${unit.kind} unit is written but didn't start: ${r.out.trim()}`);
+      return { ok: false, lines, installed: true };
+    }
+  }
+  lines.push(
+    unit.kind === "systemd"
+      ? 'The daemon now runs supervised, on this machine only. So it keeps running when you log out: loginctl enable-linger "$USER"'
+      : "The daemon now runs supervised, on this machine only (it starts when you log in).",
+  );
   return { ok: true, lines, installed: true };
 }
