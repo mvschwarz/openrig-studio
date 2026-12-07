@@ -643,6 +643,27 @@ export async function status({
   };
 }
 
+/** What the flags ask for that the saved setup isn't, said with the way to change it; "" when they match (or name nothing). */
+function savedChoiceDiffers(c, { issuer, studio, daemon }) {
+  const saved = c.hosts.studio
+    ? `the Studio at ${c.hosts.studio} and the daemon at ${c.hosts.daemon}`
+    : `the daemon only, at ${c.hosts.daemon}`;
+  const change =
+    "To change it, turn the door off (openrig-door off), register again with the new choice (openrig-door register), then run openrig-door setup.";
+  const asked = [];
+  if (studio && !c.hosts.studio) asked.push("a Studio");
+  else if (!studio && daemon && c.hosts.studio) asked.push("the daemon only");
+  if (studio && c.hosts.studio && publicName(studio) !== c.hosts.studio)
+    asked.push(`the Studio at ${publicName(studio)}`);
+  if (daemon && publicName(daemon) !== c.hosts.daemon)
+    asked.push(`the daemon at ${publicName(daemon)}`);
+  if (issuer && exactIssuer(issuer) !== c.issuer)
+    asked.push(`the sign-in service ${exactIssuer(issuer)}`);
+  return asked.length
+    ? `This machine's door is set up for ${saved}, with ${c.issuer}; this asks for ${asked.join(", ")}. ${change}`
+    : "";
+}
+
 /**
  * The whole setup: register (unless already), Core on loopback, the door under the platform's supervisor, the entrance (Tailscale Serve
  * when asked; Funnel only when asked by name), the path check and the sign-in service told, then who can reach what. A door with no Studio
@@ -670,6 +691,12 @@ export async function setup({
   const f = files(ensureHome(home));
   let c = fs.existsSync(f.config) ? readConfig(f.config) : null;
   const registeredHere = !c;
+  if (c) {
+    // A machine set up already keeps its saved choice. Flags naming another mode, address or sign-in service would be ignored (and a
+    // daemon-only request on a Studio door would turn the Studio on), so they stop setup before anything changes.
+    const differs = savedChoiceDiffers(c, { issuer, studio, daemon });
+    if (differs) throw new Error(differs);
+  }
   if (!c) {
     if (!issuer || !(studio || daemon))
       throw new Error(

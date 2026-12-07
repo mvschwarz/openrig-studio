@@ -88,7 +88,7 @@ try {
     if (!r.ok) {
       console.log(
         !r.exposure.ok
-          ? "Setup isn't finished: fix the Studio or daemon step above, then run openrig-door setup."
+          ? "Setup isn't finished: fix the step above, then run openrig-door setup."
           : r.checks.every((c) => c.ok)
             ? "The door answers, but the sign-in service couldn't be told just now. Run this again in a minute."
             : "Setup isn't finished: fix the address above, then run this again.",

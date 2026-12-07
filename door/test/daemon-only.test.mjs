@@ -306,7 +306,7 @@ test("daemon only: the about answer names the daemon; only the daemon's name is 
     client: "stcX",
     daemon: NAME,
   });
-  for (const host of ["undefined", "other.example", `${NAME}:8443`])
+  for (const host of ["undefined", "__proto__", "constructor", "other.example", `${NAME}:8443`])
     assert.equal(
       (await ask(w.fp, host, "/api/queue", { headers: { "openrig-door-pass": "good" } })).status,
       421,
@@ -488,6 +488,69 @@ test("first setup with neither address says both choices", async (t) => {
     }),
     /--studio <name> for the Studio and the daemon, or --daemon <name> for the daemon only/,
   );
+});
+
+test("setup on a machine set up already refuses another mode, address or sign-in service, before changing anything", async (t) => {
+  const cases = [
+    // A Studio door asked for the daemon only: it would otherwise turn the Studio on.
+    [TWO, { daemon: NAME }, /set up for the Studio at .* this asks for the daemon only/],
+    // A daemon-only door asked for a Studio.
+    [
+      CONFIG,
+      { studio: NAME },
+      /set up for the daemon only, at your-mac\.your-tailnet\.ts\.net.* this asks for a Studio/,
+    ],
+    [
+      CONFIG,
+      { daemon: "other.your-tailnet.ts.net" },
+      /this asks for the daemon at other\.your-tailnet\.ts\.net/,
+    ],
+    [
+      TWO,
+      { studio: "other.your-tailnet.ts.net" },
+      /this asks for the Studio at other\.your-tailnet\.ts\.net/,
+    ],
+    [
+      CONFIG,
+      { issuer: "https://elsewhere.example" },
+      /this asks for the sign-in service https:\/\/elsewhere\.example/,
+    ],
+  ];
+  for (const [saved, flags, said] of cases) {
+    const home = ensureHome(tmp(t, "door-d-change-")),
+      m = fakeMachine();
+    writeConfig(files(home).config, saved);
+    await assert.rejects(setup({ home, ...flags, run: m.run, print: () => {} }), (e) => {
+      assert.match(e.message, said);
+      assert.match(e.message, /openrig-door off.*openrig-door register.*openrig-door setup/);
+      return true;
+    });
+    assert.deepEqual(m.calls, [], `nothing ran for ${JSON.stringify(flags)}`);
+  }
+  // The saved choice named again (or not named) goes ahead.
+  // Its first step runs; the fake machine refuses it, so setup stops there and writes nothing more.
+  for (const flags of [
+    {},
+    { daemon: NAME },
+    { daemon: `${NAME}:443`, issuer: "https://issuer.example" },
+  ]) {
+    const home = ensureHome(tmp(t, "door-d-same-")),
+      calls = [];
+    writeConfig(files(home).config, CONFIG);
+    const run = async (file, argv) => {
+      calls.push([file, ...argv]);
+      return { code: 1, out: "stopped by the test" };
+    };
+    await assert.rejects(
+      setup({ home, ...flags, run, print: () => {} }),
+      /Couldn't set daemon\.host/,
+    );
+    assert.deepEqual(
+      calls,
+      [["rig", "config", "set", "daemon.host", "127.0.0.1"]],
+      JSON.stringify(flags),
+    );
+  }
 });
 
 // ---- a device signing in through the daemon's address --------------------------------------------------------------------------------

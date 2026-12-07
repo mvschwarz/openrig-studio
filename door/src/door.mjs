@@ -91,15 +91,16 @@ export function createDoor(o) {
   // The two public names may share one host on different ports (a Tailscale name: the Studio on 443, the daemon on :8443), so a name is
   // matched with its port first; a default port (443) is the bare name. A door behind an entrance that rewrites Host can instead be served
   // one local listener per upstream (forUpstream below), where Host decides nothing.
-  // A door with no Studio (daemon only) has no studio name: only the names it has are served.
-  const hosts = Object.fromEntries(
+  // A door with no Studio (daemon only) has no studio name: only the names it has are served. A Map, so no Host (`__proto__`,
+  // `constructor`) can name an object's own property.
+  const hosts = new Map(
     ["studio", "daemon"]
       .filter((to) => o.hosts[to])
       .map((to) => [String(o.hosts[to]).toLowerCase(), to]),
   );
   const which = (req) => {
     const h = String(req.headers.host ?? "").toLowerCase();
-    return hosts[h] ?? hosts[h.replace(/:443$/, "")] ?? null;
+    return hosts.get(h) ?? hosts.get(h.replace(/:443$/, "")) ?? null;
   };
 
   /** Admit a request: { ok: true, pass, claims } or { ok: false, status, state } (state: closed | renew | unavailable). */

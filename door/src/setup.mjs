@@ -363,7 +363,7 @@ export function daemonUnitFor({
   if (!path.isAbsolute(entry) || !path.isAbsolute(openrigHome))
     throw new Error("the daemon entry and OpenRig's home are absolute paths");
   const log = path.join(openrigHome, "daemon.log");
-  // OPENRIG_REVERSE_ENTRANCE (dev3's C4 seam): a paired home's frames reach this daemon through the door's daemon listener, never the raw
+  // OPENRIG_REVERSE_ENTRANCE (Core's reverse channel): a paired home's frames reach this daemon through the door's daemon listener, never the raw
   // one. Kept when the door is turned off, so the reverse channel then fails closed instead of reopening.
   const env = {
     OPENRIG_HOME: openrigHome,
