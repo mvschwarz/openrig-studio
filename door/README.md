@@ -1,8 +1,17 @@
 # openrig-door
 
-An optional sign-in door for one machine's Studio and its OpenRig daemon. When it runs, it is the only way in from other
-machines: every request and every live connection (terminals and event streams) must carry a valid signed pass before
-it reaches Studio or the daemon. On the machine itself, nothing changes: the daemon keeps listening on `127.0.0.1` only.
+An optional sign-in door for one machine's OpenRig daemon and, if you want it, its Studio. When it runs, it is the only
+way in from other machines: every request and every live connection (terminals and event streams) must carry a valid
+signed pass before it reaches the daemon or Studio. On the machine itself, nothing changes: the daemon keeps listening on
+`127.0.0.1` only.
+
+It runs in one of two ways:
+
+- **Studio and daemon** (`--studio <name>`): people open the machine's Studio in a browser and sign in there, and the
+  daemon has its own address for `rig` and paired machines.
+- **Daemon only** (`--daemon <name>`, no `--studio`): one address, the daemon's. There are no browser pages: `rig` and
+  paired machines sign in with a code you confirm in a browser. It needs OpenRig itself and nothing else, and it leaves
+  your Studio settings exactly as they are. See [Daemon only](#daemon-only).
 
 **Status: pre-release.** It needs an issuer that speaks the OpenRig issuer protocol below, and a matching OpenRig build.
 This package isn't yet a supported way to turn sign-in on for your machine. Read on if you're building or testing it, or
@@ -10,8 +19,9 @@ writing an issuer.
 
 ## What it does
 
-- **One entrance per service.** Studio on one HTTPS name, the daemon on the same name at port 8443. Each goes to a local
-  listener on loopback, which forwards only signed-in requests.
+- **One entrance per service.** Studio on one HTTPS name, the daemon on the same name at port 8443; with no Studio, the
+  daemon alone on its name (port 443 unless you give one). Each goes to a local listener on loopback, which forwards only
+  signed-in requests.
 - **The pass is checked twice.** The door checks it, and so does Studio, through `@openrig/studio`'s signed-pass
   verifier ([contract/signed-pass.md](../contract/signed-pass.md)). A pass names who is signing in, which machine it's for,
   and what they may do there.
@@ -23,7 +33,8 @@ writing an issuer.
 
 ## What it needs
 
-- Node 22 or later, and OpenRig with its managed Studio. Setup turns the Studio on and points it at the door.
+- Node 22 or later, and OpenRig. With `--studio`, OpenRig's managed Studio too: setup turns it on and points it at the
+  door. With the daemon only, no Studio is needed or touched.
 - An HTTPS front for the machine's names. Setup can configure Tailscale Serve (`--serve`, reachable on your tailnet), or
   Tailscale Funnel (`--funnel`, the public internet) when you ask for it by name.
 - An issuer (the `--issuer` URL) that speaks the OpenRig issuer protocol below. It builds on OAuth and OpenID Connect pieces,
@@ -59,7 +70,7 @@ to the door:
 
 | Step | Call | Sends | Gets back |
 |---|---|---|---|
-| Register this machine | `POST /oidc/device` | `purpose=register`, `jwk` (the machine's public key), `name`, `host` (the Studio's name), `state_key_hash` | RFC 8628's `device_code`, `user_code`, `verification_uri_complete`, `interval`, `expires_in`, and the new `client_id` |
+| Register this machine | `POST /oidc/device` | `purpose=register`, `jwk` (the machine's public key), `name`, `host` (the machine's name, without a port: the Studio's, or with no Studio the daemon's), `state_key_hash` | RFC 8628's `device_code`, `user_code`, `verification_uri_complete`, `interval`, `expires_in`, and the new `client_id` |
 | Finish registering | `POST /oidc/token`, `grant_type=urn:ietf:params:oauth:grant-type:device_code`, proving the key | `device_code` | `client_id`, `state_env` (the session-state environment), and optionally `workspace_id` |
 | Say setup finished | `POST /oidc/self-hosted/ready`, proving the key | nothing more | 204 |
 | Browser sign-in | `GET /oidc/authorize` (code flow, PKCE S256, `scope=openid email`), then `POST /oidc/token` with `grant_type=authorization_code` and `code_verifier`, proving the key | the code | `studio_token`: the pass, kept in a host-only cookie |
@@ -78,16 +89,78 @@ as the page where the owner chooses who can open the machine, and Studio links t
 | Command | What it does |
 |---|---|
 | `openrig-door setup --issuer <url> --studio <name> [--serve \| --funnel]` | registers the machine, keeps the daemon on loopback under the system's supervisor (launchd or systemd), composes the Studio for the door, starts the door, and checks the real entrance answers |
+| `openrig-door setup --issuer <url> --daemon <name> [--serve \| --funnel]` | the same with the daemon only: one entrance, no Studio |
 | `openrig-door status` | what listens where, whether each entrance reaches this door, and who can reach what |
 | `openrig-door off` | stops the door and closes its entrances; the daemon stays on loopback |
-| `openrig-door login --site <name>` | signs a CLI or another machine in to a door, with a code you confirm in a browser |
+| `openrig-door login --site <name>` | signs a CLI or another machine in to a door (at its Studio's address, or with the daemon only, the daemon's), with a code you confirm in a browser |
 | `openrig-door renew --site <name> [--watch]` | renews that pass before it expires |
 | `openrig-door logout --site <name>` | signs that device out at the sign-in service, then deletes its local pass |
 
 `register`, `serve` and `ready` are setup's steps, run on their own when you need one again.
 
 After `login`, the pass is a file the CLI sends on every request: set `OPENRIG_URL` to the door's daemon address and
-`OPENRIG_HEADERS_FILE` to that file, or give another machine's host entry `--headers-file`.
+`OPENRIG_HEADERS_FILE` to that file, or give another machine's host entry `--headers-file`. `login` prints both lines
+with the right address.
+
+## Daemon only
+
+For a machine that runs OpenRig without a Studio. The door is the daemon's one entrance, and everything that reaches the
+daemon from elsewhere signs in first: `rig` commands, the queue, pairing, and a paired machine dialling home.
+
+1. **Set it up**, on the machine, with its HTTPS name (a Tailscale name here):
+
+   ```
+   openrig-door setup --issuer https://<sign-in service> --daemon your-mac.your-tailnet.ts.net --serve
+   ```
+
+   It prints a code to confirm in your browser at the sign-in service, which registers the machine to your account.
+   Then it keeps the daemon on `127.0.0.1` under the system's supervisor, starts the door, opens
+   `https://your-mac.your-tailnet.ts.net/` on your tailnet with Tailscale Serve, checks that address reaches this door,
+   and tells the sign-in service setup finished. It prints the page where you choose who can sign in. Without `--serve`
+   (or `--funnel`, for the public internet), it prints the Tailscale command to run yourself, then
+   `openrig-door ready`.
+
+   It never turns OpenRig's Studio on, and never changes or clears your Studio settings.
+
+2. **Sign a device in**, on any machine that should reach this one (this one too):
+
+   ```
+   openrig-door login --site your-mac.your-tailnet.ts.net
+   openrig-door renew --site your-mac.your-tailnet.ts.net --watch
+   ```
+
+   You confirm a code in your browser. The pass lands in a private headers file, and `renew --watch` keeps it current.
+
+3. **Use the daemon through the door:**
+
+   ```
+   OPENRIG_URL=https://your-mac.your-tailnet.ts.net OPENRIG_HEADERS_FILE=<the file login printed> rig ps
+   ```
+
+4. **Pair a machine with it.** Core's pairing controls still apply on the target: set `OPENRIG_AUTH_BEARER_TOKEN` in the
+   supervised daemon's environment, and register the person who decides:
+
+   ```
+   rig gateway human add <person> --display-name <name> --delivery-class B --default
+   ```
+
+   Keep the token in a private environment file read by the supervisor. Core's setup guide (`rig context get reference/getting-started.md`,
+   “Run the daemon under a supervisor”) explains how. Then request pairing:
+
+   ```
+   rig host pair https://your-mac.your-tailnet.ts.net --headers-file <the file login printed>
+   ```
+
+   For a machine that's already paired: `rig host edit <id> --headers-file <file>`. When the paired machine dials home,
+   its connection reaches this daemon through the door too: setup starts the daemon with the door as its way back in,
+   and keeps that setting when the door is off, so dialling home then fails closed rather than skipping sign-in.
+   Dialling home also needs Core's reverse-channel support on the home daemon (`OPENRIG_REVERSE_CHANNEL=1`), and the
+   operator token and registered person on the dialling machine. `rig host dial-home --help` gives the attempt and approval steps.
+
+5. **Check and turn off:** `openrig-door status` says what listens where and who can reach the daemon's address.
+   `openrig-door off` stops the door and closes that address; the daemon stays on `127.0.0.1`.
+
+A device signs out with `openrig-door logout --site your-mac.your-tailnet.ts.net`.
 
 ## Files
 

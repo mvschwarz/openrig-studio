@@ -44,6 +44,7 @@ import {
   writePrivate,
   readPrivate,
   keyFromPem,
+  servicesOf,
 } from "./config.mjs";
 
 export const PASS_HEADER_NAME = "Openrig-Door-Pass"; // Core's carrier header; never Authorization, never x-openrig-*
@@ -82,9 +83,13 @@ const peopleLine = (c) =>
     ? `Who can open it: ${c.issuer}/account/people?ws=${encodeURIComponent(c.workspaceId)}`
     : "";
 
+/** The machine's name at the sign-in service: the Studio's, or with no Studio the daemon's, without a port. */
+const machineName = (hosts) => (hosts.studio ?? hosts.daemon).replace(/:\d+$/, "");
+
 /**
- * Register this machine. The Studio is reached at https://<studio>/ and the daemon at https://<daemon>/ (default: the Studio's name on
- * port 8443). Prints the code to confirm and the key's first characters, which the confirm page shows too.
+ * Register this machine. With a Studio, it is reached at https://<studio>/ and the daemon at https://<daemon>/ (default: the Studio's name
+ * on port 8443). With no Studio (daemon only: a daemon name and no studio), the daemon is the one entrance, on 443 unless its name has a
+ * port. Prints the code to confirm and the key's first characters, which the confirm page shows too.
  */
 export async function register({
   home,
@@ -99,16 +104,27 @@ export async function register({
   wait,
 }) {
   issuer = exactIssuer(issuer);
-  const hosts = {
-    studio: publicName(studio),
-    daemon: publicName(daemon ?? `${String(studio).replace(/:\d+$/, "")}:${DEFAULT_DAEMON_PORT}`),
-  };
-  if (hosts.studio.includes(":"))
+  if (!studio && !daemon)
+    throw new Error(
+      "name this machine's address: --studio <name> for the Studio and the daemon, or --daemon <name> for the daemon only",
+    );
+  if (!studio && upstreams.studio)
+    throw new Error("a Studio upstream needs the Studio's address too (--studio <name>)");
+  const hosts = studio
+    ? {
+        studio: publicName(studio),
+        daemon: publicName(
+          daemon ?? `${String(studio).replace(/:\d+$/, "")}:${DEFAULT_DAEMON_PORT}`,
+        ),
+      }
+    : { daemon: publicName(daemon) };
+  if (hosts.studio?.includes(":"))
     throw new Error("the Studio's address is served on 443 (no port) in this version");
-  if (hosts.studio === hosts.daemon)
+  if (hosts.studio && hosts.studio === hosts.daemon)
     throw new Error(
       "the Studio and the daemon need different addresses (a different name, or a port for the daemon)",
     );
+  const services = servicesOf({ hosts });
   const f = files(ensureHome(home));
   const mk = machineKey(f.machineKey, { create: true });
   const stateKey = secretFile(f.stateKey, { create: true });
@@ -119,7 +135,7 @@ export async function register({
     purpose: "register",
     jwk: JSON.stringify(mk.jwk),
     name: name || os.hostname(),
-    host: hosts.studio,
+    host: machineName(hosts),
     state_key_hash: stateKeyHash(stateKey),
   });
   print(
@@ -145,20 +161,23 @@ export async function register({
         }
       })()
     : null;
+  // Only the selected services: a door with no Studio keeps no Studio upstream or listener, even from an earlier registration.
+  const only = (o) => Object.fromEntries(services.map((to) => [to, o[to]]));
   const config = {
     issuer,
     client: got.client_id,
     stateEnv: got.state_env,
     ...(workspaceId(got.workspace_id) ? { workspaceId: got.workspace_id } : {}),
     hosts,
-    upstreams: { ...DEFAULT_UPSTREAMS, ...(prev?.upstreams ?? {}), ...upstreams },
-    listen: { ...DEFAULT_LISTEN, ...(prev?.listen ?? {}), ...listen },
+    upstreams: only({ ...DEFAULT_UPSTREAMS, ...(prev?.upstreams ?? {}), ...upstreams }),
+    listen: only({ ...DEFAULT_LISTEN, ...(prev?.listen ?? {}), ...listen }),
     id: prev?.id ?? crypto.randomBytes(12).toString("base64url"),
     registeredAt: new Date().toISOString(),
   };
   const local = (u) => /^http:\/\/(127\.0\.0\.1|localhost|\[::1\]):\d+$/.test(String(u));
   if (
-    !(config.upstreams.studio === CORE_STUDIO || local(config.upstreams.studio)) ||
+    (hosts.studio &&
+      !(config.upstreams.studio === CORE_STUDIO || local(config.upstreams.studio))) ||
     !local(config.upstreams.daemon)
   )
     throw new Error(
@@ -185,42 +204,41 @@ export function buildDoor({ home, fetchImpl = fetch, log = (l) => console.error(
     { issuer: c.issuer, client: c.client, env: c.stateEnv, key: secretFile(f.stateKey) },
     { fetchImpl, log, persistFile: f.statements },
   );
-  const signin = createSignin({
-    issuer: c.issuer,
-    clientId: c.client,
-    host: c.hosts.studio,
-    flowKey: Buffer.from(secretFile(f.flowKey)),
-    key: mk.key,
-    kid: mk.kid,
-    verify,
-    fetchImpl,
-  });
-  const upstreams = {
-    ...c.upstreams,
-    studio:
-      c.upstreams.studio === CORE_STUDIO
-        ? coreStudioUpstream({ daemonUrl: c.upstreams.daemon, fetchImpl })
-        : c.upstreams.studio,
-  };
+  // The browser sign-in lives on the Studio's name. With no Studio there are no pages: a device signs in with a code (login).
+  const signin = c.hosts.studio
+    ? createSignin({
+        issuer: c.issuer,
+        clientId: c.client,
+        host: c.hosts.studio,
+        flowKey: Buffer.from(secretFile(f.flowKey)),
+        key: mk.key,
+        kid: mk.kid,
+        verify,
+        fetchImpl,
+      })
+    : null;
+  const upstreams = { ...c.upstreams };
+  if (c.upstreams.studio === CORE_STUDIO)
+    upstreams.studio = coreStudioUpstream({ daemonUrl: c.upstreams.daemon, fetchImpl });
   const door = createDoor({
     hosts: c.hosts,
     upstreams,
     verify,
     state,
-    signin,
-    signinPath: START_PATH,
-    about: { id: c.id, issuer: c.issuer, client: c.client },
+    ...(signin ? { signin, signinPath: START_PATH } : {}),
+    about: { id: c.id, issuer: c.issuer, client: c.client, daemon: c.hosts.daemon },
     log,
   });
   return { door, state, config: c };
 }
 
-/** Run the door: one loopback listener per upstream (the entrance maps the Studio's address to one and the daemon's to the other). */
+/** Run the door: one loopback listener per upstream (the entrance maps the Studio's address to one and the daemon's to the other; with no
+ *  Studio, the daemon's is the only one). */
 export async function serve({ home, print = console.log, log }) {
   const { door, state, config } = buildDoor({ home, log });
   const servers = [],
     connections = new Set();
-  for (const to of ["studio", "daemon"]) {
+  for (const to of servicesOf(config)) {
     const { host, port } = hostPort(config.listen[to]),
       h = door.forUpstream(to);
     const s = http.createServer(h.handler);
@@ -256,7 +274,8 @@ export async function serve({ home, print = console.log, log }) {
   return { servers, stop };
 }
 
-/** Check both public addresses, the managed Studio and the daemon listener before telling the sign-in service setup finished. */
+/** Check each public address (the Studio's when there is one, and the daemon's), the managed Studio and the daemon listener before telling
+ *  the sign-in service setup finished. */
 export async function ready({
   home,
   fetchImpl = fetch,
@@ -303,7 +322,7 @@ async function doorCheck(c, to, { fetchImpl, local = false, timeoutMs = local ? 
 
 async function doorChecks(c, options) {
   const checks = [];
-  for (const to of ["studio", "daemon"]) checks.push(await doorCheck(c, to, options));
+  for (const to of servicesOf(c)) checks.push(await doorCheck(c, to, options));
   return checks;
 }
 
@@ -318,7 +337,7 @@ async function waitForEntrances(
     now = Date.now,
   },
 ) {
-  for (const to of ["studio", "daemon"]) {
+  for (const to of servicesOf(c)) {
     const label = to === "studio" ? "Studio" : "daemon",
       until = now() + waitMs;
     print(
@@ -371,7 +390,7 @@ const passExp = (t) => {
 /** The headers_file Core reads on every request: one line, the door's header and the current pass. */
 export const writeHeaders = (file, pass) => writePrivate(file, `${PASS_HEADER_NAME}: ${pass}\n`);
 
-/** Sign this device in to the door at `site` (its Studio address). -> { headersFile, client, dir } */
+/** Sign this device in to the door at `site` (its Studio's address, or with no Studio its daemon's). -> { headersFile, client, dir } */
 export async function login({
   site,
   base = cliHome(),
@@ -380,16 +399,18 @@ export async function login({
   fetchImpl = fetch,
   wait,
 }) {
-  const studio = publicName(site);
-  const r = await fetchImpl(`https://${studio}${ABOUT_PATH}`, {
+  const at = publicName(site);
+  const r = await fetchImpl(`https://${at}${ABOUT_PATH}`, {
     redirect: "error",
     signal: AbortSignal.timeout(10_000),
   }).catch(() => null);
   const about = r?.ok ? await r.json().catch(() => null) : null;
   if (!about?.client || !about?.issuer)
-    throw new Error(
-      `no door answers at https://${studio}/ (is it running, and is the address right?)`,
-    );
+    throw new Error(`no door answers at https://${at}/ (is it running, and is the address right?)`);
+  // The door says where its daemon is. One that doesn't say (an earlier version) has it on the same name at 8443.
+  const daemonName = about.daemon
+    ? publicName(about.daemon)
+    : `${at.replace(/:\d+$/, "")}:${DEFAULT_DAEMON_PORT}`;
   const issuer = exactIssuer(about.issuer),
     dir = siteDir(ensureHome(base), about.client);
   ensureHome(dir);
@@ -427,19 +448,18 @@ export async function login({
   writePrivate(path.join(dir, "refresh"), got.refresh_token + "\n");
   writePrivate(
     path.join(dir, "site.json"),
-    JSON.stringify({ issuer, client: about.client, studio }) + "\n",
+    JSON.stringify({ issuer, client: about.client, site: at, daemon: daemonName }) + "\n",
   );
   const headersFile = path.join(dir, "headers");
   writeHeaders(headersFile, got.studio_token);
-  const daemonName = `${studio.replace(/:\d+$/, "")}:${DEFAULT_DAEMON_PORT}`;
-  print(`Signed in. Keep it signed in with: openrig-door renew --site ${studio} --watch`);
+  print(`Signed in. Keep it signed in with: openrig-door renew --site ${at} --watch`);
   print(
     `Use it with rig: OPENRIG_URL=https://${daemonName} OPENRIG_HEADERS_FILE=${headersFile} rig ps`,
   );
   print(
     `To pair a machine with it: rig host pair https://${daemonName} --headers-file ${headersFile}`,
   );
-  print(`For a machine already paired: rig host update <id> --headers-file ${headersFile}`);
+  print(`For a machine already paired: rig host edit <id> --headers-file ${headersFile}`);
   return { headersFile, client: about.client, dir };
 }
 
@@ -448,8 +468,9 @@ export async function login({
  * everywhere, lapsed, a copy used elsewhere) ends it: the headers file is emptied and the person is told to sign in again.
  * -> { ok, renewed, exp } once; never returns while watching unless signed out.
  */
-/** This device's folder for the door at `studio` (its Studio address), or null when it isn't signed in there. */
-function signedInDir(base, studio) {
+/** This device's folder for the door at `site` (the address it signed in through), or null when it isn't signed in there. A folder from an
+ *  earlier version names that address `studio`. */
+function signedInDir(base, site) {
   const dirs = fs.existsSync(base)
     ? fs
         .readdirSync(base)
@@ -459,7 +480,8 @@ function signedInDir(base, studio) {
   return (
     dirs.find((d) => {
       try {
-        return JSON.parse(fs.readFileSync(path.join(d, "site.json"), "utf8")).studio === studio;
+        const j = JSON.parse(fs.readFileSync(path.join(d, "site.json"), "utf8"));
+        return (j.site ?? j.studio) === site;
       } catch {
         return false;
       }
@@ -477,12 +499,10 @@ export async function renew({
   now = Date.now,
   wait = (ms) => new Promise((r) => setTimeout(r, ms)),
 }) {
-  const studio = publicName(site);
-  const dir = signedInDir(base, studio);
+  const at = publicName(site);
+  const dir = signedInDir(base, at);
   if (!dir)
-    throw new Error(
-      `this device isn't signed in to ${studio}: run openrig-door login --site ${studio}`,
-    );
+    throw new Error(`this device isn't signed in to ${at}: run openrig-door login --site ${at}`);
   const site_ = JSON.parse(readPrivate(path.join(dir, "site.json"))),
     dk = keyFromPem(readPrivate(path.join(dir, "device-key.pem")));
   const headersFile = path.join(dir, "headers");
@@ -512,7 +532,7 @@ export async function renew({
           fs.unlinkSync(headersFile);
         } catch {}
         print(
-          `Signed out of ${studio} (removed, signed out everywhere, or unused for 30 days). Sign in again: openrig-door login --site ${studio}`,
+          `Signed out of ${at} (removed, signed out everywhere, or unused for 30 days). Sign in again: openrig-door login --site ${at}`,
         );
         return { ok: false, signedOut: true };
       } else {
@@ -532,10 +552,10 @@ export async function renew({
  * told to try again. -> { ok, signedOut?: true, why? }
  */
 export async function logout({ site, base = cliHome(), print = console.log, fetchImpl = fetch }) {
-  const studio = publicName(site);
-  const dir = signedInDir(base, studio);
+  const at = publicName(site);
+  const dir = signedInDir(base, at);
   if (!dir) {
-    print(`This device isn't signed in to ${studio}.`);
+    print(`This device isn't signed in to ${at}.`);
     return { ok: true, signedOut: true };
   }
   const site_ = JSON.parse(readPrivate(path.join(dir, "site.json")));
@@ -564,7 +584,7 @@ export async function logout({ site, base = cliHome(), print = console.log, fetc
     fs.rmdirSync(dir);
   } catch {}
   print(
-    `Signed out of ${studio}. rig commands using its headers file stop reaching it; sign in again with: openrig-door login --site ${studio}`,
+    `Signed out of ${at}. rig commands using its headers file stop reaching it; sign in again with: openrig-door login --site ${at}`,
   );
   return { ok: true, signedOut: true };
 }
@@ -623,9 +643,31 @@ export async function status({
   };
 }
 
+/** What the flags ask for that the saved setup isn't, said with the way to change it; "" when they match (or name nothing). */
+function savedChoiceDiffers(c, { issuer, studio, daemon }) {
+  const saved = c.hosts.studio
+    ? `the Studio at ${c.hosts.studio} and the daemon at ${c.hosts.daemon}`
+    : `the daemon only, at ${c.hosts.daemon}`;
+  const change =
+    "To change it, turn the door off (openrig-door off), register again with the new choice (openrig-door register), then run openrig-door setup.";
+  const asked = [];
+  if (studio && !c.hosts.studio) asked.push("a Studio");
+  else if (!studio && daemon && c.hosts.studio) asked.push("the daemon only");
+  if (studio && c.hosts.studio && publicName(studio) !== c.hosts.studio)
+    asked.push(`the Studio at ${publicName(studio)}`);
+  if (daemon && publicName(daemon) !== c.hosts.daemon)
+    asked.push(`the daemon at ${publicName(daemon)}`);
+  if (issuer && exactIssuer(issuer) !== c.issuer)
+    asked.push(`the sign-in service ${exactIssuer(issuer)}`);
+  return asked.length
+    ? `This machine's door is set up for ${saved}, with ${c.issuer}; this asks for ${asked.join(", ")}. ${change}`
+    : "";
+}
+
 /**
  * The whole setup: register (unless already), Core on loopback, the door under the platform's supervisor, the entrance (Tailscale Serve
- * when asked; Funnel only when asked by name), the path check and the sign-in service told, then who can reach what.
+ * when asked; Funnel only when asked by name), the path check and the sign-in service told, then who can reach what. A door with no Studio
+ * (a daemon name and no studio) leaves every Studio setting as it is: it never turns OpenRig's Studio on and never points it at the door.
  * @param {{ home: string, issuer?: string, studio?: string, daemon?: string, name?: string, upstreams?: any, entrance?: 'serve'|'funnel'|null,
  *   print?: (s: string) => void, run?: typeof runCmd, wait?: any, waitMs?: number, fetchImpl?: typeof fetch, platform?: string, entranceWaitMs?: number, now?: () => number }} o
  */
@@ -649,10 +691,16 @@ export async function setup({
   const f = files(ensureHome(home));
   let c = fs.existsSync(f.config) ? readConfig(f.config) : null;
   const registeredHere = !c;
+  if (c) {
+    // A machine set up already keeps its saved choice. Flags naming another mode, address or sign-in service would be ignored (and a
+    // daemon-only request on a Studio door would turn the Studio on), so they stop setup before anything changes.
+    const differs = savedChoiceDiffers(c, { issuer, studio, daemon });
+    if (differs) throw new Error(differs);
+  }
   if (!c) {
-    if (!issuer || !studio)
+    if (!issuer || !(studio || daemon))
       throw new Error(
-        "first setup needs --issuer and --studio (this machine's address, like your-mac.your-tailnet.ts.net)",
+        "first setup needs --issuer and this machine's address (like your-mac.your-tailnet.ts.net): --studio <name> for the Studio and the daemon, or --daemon <name> for the daemon only",
       );
     c = await register({ home, issuer, studio, daemon, name, upstreams, print, fetchImpl, wait });
   }
@@ -759,7 +807,7 @@ export async function off({
   const c = readConfig(files(home).config);
   await removeUnit(unitFor({ platform, bin: BIN, home }), { run });
   const ts = await readTailscale({ run });
-  for (const to of ["studio", "daemon"]) {
+  for (const to of servicesOf(c)) {
     const port = /:(\d+)$/.exec(c.hosts[to])?.[1] ?? "443",
       hp = `${c.hosts[to].replace(/:\d+$/, "")}:${port}`;
     if (ts && (ts.web[hp] ?? "").replace(/\/+$/, "") === `http://${c.listen[to]}`)

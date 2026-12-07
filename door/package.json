@@ -1,7 +1,7 @@
 {
   "name": "@openrig/door",
   "version": "0.1.0-pre.1",
-  "description": "An optional sign-in door: the only remote entrance to a machine's Studio and its OpenRig daemon, checking a signed pass before anything reaches them.",
+  "description": "An optional sign-in door: the only remote entrance to a machine's OpenRig daemon and, if it has one, its Studio, checking a signed pass before anything reaches them.",
   "type": "module",
   "bin": {
     "openrig-door": "bin/openrig-door.mjs"

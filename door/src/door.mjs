@@ -1,5 +1,5 @@
-// The door: an optional sign-in front for one machine. It is the ONLY remote entrance to that machine's Studio and its OpenRig daemon (each
-// on its own hostname), and nothing reaches either until a signed pass checks out: the pass's signature, issuer, audience and lifetime
+// The door: an optional sign-in front for one machine. It is the ONLY remote entrance to that machine's OpenRig daemon and, when it has one,
+// its Studio (each on its own hostname), and nothing reaches either until a signed pass checks out: the pass's signature, issuer, audience and lifetime
 // (lib/signed-pass/verifier.mjs), and that the person is still admitted (lib/signed-pass/subject-state.mjs). It covers every path, streams
 // and WebSocket upgrades, and ends what it carries when the pass expires or the person is removed or signs out.
 //
@@ -68,11 +68,11 @@ export function closeFrame(code, reason = "") {
 
 /**
  * @param {{
- *   hosts: { studio: string, daemon: string },             // the two public names, lower case, with a port unless 443 ("me.ts.net", "me.ts.net:8443")
- *   upstreams: { studio: string | (() => Promise<string>), daemon: string },   // loopback origins, or a resolver for the current one
+ *   hosts: { studio?: string, daemon: string },            // the public names, lower case, with a port unless 443 ("me.ts.net", "me.ts.net:8443"); no studio: daemon only
+ *   upstreams: { studio?: string | (() => Promise<string>), daemon: string },  // loopback origins, or a resolver for the current one
  *   verify: (token: string) => Promise<any>,               // createPassVerifier(...)
  *   state: { check: Function, register: Function },        // createSubjectState(...)
- *   about?: { id: string, issuer: string, client: string }, // answered at /.openrig/door/about (setup's path check; a CLI's discovery)
+ *   about?: { id: string, issuer: string, client: string, daemon?: string }, // answered at /.openrig/door/about (setup's path check; a CLI's discovery, with the daemon's public name)
  *   signinPath?: string,                                   // where a page load without a pass goes (the browser sign-in)
  *   now?: () => number, log?: (line: string) => void, setTimer?: Function, clearTimer?: Function,
  * }} o
@@ -91,13 +91,16 @@ export function createDoor(o) {
   // The two public names may share one host on different ports (a Tailscale name: the Studio on 443, the daemon on :8443), so a name is
   // matched with its port first; a default port (443) is the bare name. A door behind an entrance that rewrites Host can instead be served
   // one local listener per upstream (forUpstream below), where Host decides nothing.
-  const hosts = {
-    [String(o.hosts.studio).toLowerCase()]: "studio",
-    [String(o.hosts.daemon).toLowerCase()]: "daemon",
-  };
+  // A door with no Studio (daemon only) has no studio name: only the names it has are served. A Map, so no Host (`__proto__`,
+  // `constructor`) can name an object's own property.
+  const hosts = new Map(
+    ["studio", "daemon"]
+      .filter((to) => o.hosts[to])
+      .map((to) => [String(o.hosts[to]).toLowerCase(), to]),
+  );
   const which = (req) => {
     const h = String(req.headers.host ?? "").toLowerCase();
-    return hosts[h] ?? hosts[h.replace(/:443$/, "")] ?? null;
+    return hosts.get(h) ?? hosts.get(h.replace(/:443$/, "")) ?? null;
   };
 
   /** Admit a request: { ok: true, pass, claims } or { ok: false, status, state } (state: closed | renew | unavailable). */

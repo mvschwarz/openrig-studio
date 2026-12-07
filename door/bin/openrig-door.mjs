@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// openrig-door: an optional sign-in door for one machine's Studio and OpenRig daemon. See README.md.
+// openrig-door: an optional sign-in door for one machine's OpenRig daemon and, when it has one, its Studio. See README.md.
 import { homeDir } from "../src/config.mjs";
 import {
   register,
@@ -15,14 +15,16 @@ import {
 
 const USAGE = `usage:
   openrig-door setup --issuer https://<sign-in service> --studio <name> [--studio-upstream core | http://127.0.0.1:<port>] [--serve | --funnel]
+  openrig-door setup --issuer https://<sign-in service> --daemon <name> [--serve | --funnel]    (the daemon only, no Studio)
   openrig-door status
   openrig-door off
   openrig-door register --issuer https://<sign-in service> --studio <name> [--studio-upstream core | http://127.0.0.1:<port>] [--daemon <name:port>] [--daemon-upstream http://127.0.0.1:7433] [--name <label>]
+  openrig-door register --issuer https://<sign-in service> --daemon <name> [--daemon-upstream http://127.0.0.1:7433] [--name <label>]
   openrig-door serve
   openrig-door ready
-  openrig-door login --site <studio name>
-  openrig-door renew --site <studio name> [--watch] [--now]
-  openrig-door logout --site <studio name>`;
+  openrig-door login --site <the door's address>
+  openrig-door renew --site <the door's address> [--watch] [--now]
+  openrig-door logout --site <the door's address>`;
 function args(argv) {
   const o = { _: [] };
   for (let i = 0; i < argv.length; i++) {
@@ -46,7 +48,7 @@ try {
     process.exit(cmd ? 0 : 2);
   }
   if (cmd === "register") {
-    if (!a.issuer || !a.studio) throw new Error(USAGE);
+    if (!a.issuer || !(a.studio || a.daemon)) throw new Error(USAGE);
     await register({
       home,
       issuer: a.issuer,
@@ -86,7 +88,7 @@ try {
     if (!r.ok) {
       console.log(
         !r.exposure.ok
-          ? "Setup isn't finished: fix the Studio or daemon step above, then run openrig-door setup."
+          ? "Setup isn't finished: fix the step above, then run openrig-door setup."
           : r.checks.every((c) => c.ok)
             ? "The door answers, but the sign-in service couldn't be told just now. Run this again in a minute."
             : "Setup isn't finished: fix the address above, then run this again.",
