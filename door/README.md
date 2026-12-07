@@ -73,7 +73,7 @@ to the door:
 | Register this machine | `POST /oidc/device` | `purpose=register`, `jwk` (the machine's public key), `name`, `host` (the machine's name, without a port: the Studio's, or with no Studio the daemon's), `state_key_hash` | RFC 8628's `device_code`, `user_code`, `verification_uri_complete`, `interval`, `expires_in`, and the new `client_id` |
 | Finish registering | `POST /oidc/token`, `grant_type=urn:ietf:params:oauth:grant-type:device_code`, proving the key | `device_code` | `client_id`, `state_env` (the session-state environment), and optionally `workspace_id` |
 | Say setup finished | `POST /oidc/self-hosted/ready`, proving the key | nothing more | 204 |
-| End this machine's registration | `POST /oidc/self-hosted/retire`, proving the key (its own audience) | nothing more | 204; 401 `invalid_client` when the issuer no longer has it |
+| End this machine's registration | `POST /oidc/self-hosted/retire`, proving the key (its own audience) | nothing more | 204; 410 `not_registered` when the issuer no longer has it (a 401 leaves the machine's key and registration as they are) |
 | Browser sign-in | `GET /oidc/authorize` (code flow, PKCE S256, `scope=openid email`), then `POST /oidc/token` with `grant_type=authorization_code` and `code_verifier`, proving the key | the code | `studio_token`: the pass, kept in a host-only cookie |
 | Who can open this machine | `POST /api/studio/people-list`, proving the key, with the viewer's `pass` | the pass | `{ people: [{ email, role: "owner" \| "collaborator", state: "admitted" \| "pending" }] }`; 403 when the pass no longer reads |
 | Sign out | `POST /api/studio/signout`, proving the key, with the viewer's `pass` | the pass | 204 when the person's sessions ended |

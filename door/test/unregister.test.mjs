@@ -80,7 +80,7 @@ test("the service ends it (204): the door turns off and its files go; the reques
   );
 });
 
-test("the service no longer has it (401 invalid_client): already ended, so the door turns off and its files go", async (t) => {
+test("the service no longer has it (410 not_registered): already ended, so the door turns off and its files go", async (t) => {
   const h = home(t),
     m = machine(),
     said = [];
@@ -89,7 +89,7 @@ test("the service no longer has it (401 invalid_client): already ended, so the d
     print: (l) => said.push(l),
     run: m.run,
     platform: "linux",
-    fetchImpl: answer(401, { error: "invalid_client" }),
+    fetchImpl: answer(410, { error: "not_registered" }),
   });
   assert.deepEqual(r, { ok: true, unregistered: true, already: true });
   assert.deepEqual(left(h), []);
@@ -99,7 +99,7 @@ test("the service no longer has it (401 invalid_client): already ended, so the d
 test("the service can't be reached or refuses otherwise: nothing changes, and it says to try again", async (t) => {
   for (const fetchImpl of [
     answer(503, { error: "temporarily_unavailable" }),
-    answer(401, { error: "invalid_request" }),
+    answer(410, { error: "other" }),
     async () => {
       throw new Error("offline");
     },
@@ -119,6 +119,28 @@ test("the service can't be reached or refuses otherwise: nothing changes, and it
     assert.deepEqual(left(h), before, "every file kept");
     assert.deepEqual(m.calls, [], "the door keeps running");
     assert.match(said[0], /Nothing was changed; try again in a minute\./);
+  }
+});
+
+// The service refuses the machine's proof (a wrong clock, an expired assertion): its registration may still be live, and this machine's
+// key is the only thing that can end it, so nothing is deleted (review-r1 H1).
+test("the service refuses the machine's proof (401, e.g. a skewed clock): the key and every file stay, and it says to check the clock", async (t) => {
+  for (const fetchImpl of [answer(401, { error: "invalid_client" }), answer(401, {})]) {
+    const h = home(t),
+      m = machine(),
+      said = [],
+      before = left(h);
+    const r = await unregister({
+      home: h,
+      print: (l) => said.push(l),
+      run: m.run,
+      platform: "linux",
+      fetchImpl,
+    });
+    assert.deepEqual(r, { ok: false });
+    assert.deepEqual(left(h), before, "the machine key stays");
+    assert.deepEqual(m.calls, [], "the door keeps running");
+    assert.match(said[0], /clock is wrong, set it right first\. Nothing was changed/);
   }
 });
 

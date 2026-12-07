@@ -176,8 +176,9 @@ export async function reportReady({
 
 /**
  * End this machine's registration at the sign-in service, proving the machine's key (its own audience, so no other assertion can).
- * -> "retired" (204), "gone" (401 invalid_client: the service no longer has this machine, so it's already retired or was never
- * registered there), or "failed" (no answer, or any other answer: nothing changed, try again).
+ * -> "retired" (204), "gone" (410 not_registered: the service no longer has this machine, so it's already retired or was never
+ * registered there), "refused" (401: the service didn't accept this machine's proof, e.g. a wrong clock; its registration may still be
+ * live, so nothing changes here), or "failed" (no answer, or any other answer: nothing changed, try again).
  */
 export async function retireRegistration({
   issuer,
@@ -211,9 +212,10 @@ export async function retireRegistration({
     return "failed";
   }
   if (r.status === 204) return "retired";
-  if (r.status === 401) {
+  if (r.status === 410) {
     const j = await r.json().catch(() => null);
-    if (j?.error === "invalid_client") return "gone";
+    if (j?.error === "not_registered") return "gone";
   }
+  if (r.status === 401) return "refused";
   return "failed";
 }

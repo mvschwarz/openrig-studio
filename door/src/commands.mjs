@@ -854,6 +854,14 @@ export async function unregister({
     kid: mk.kid,
     fetchImpl,
   });
+  // Only the service's own "not registered here" lets this machine forget its key: any other refusal leaves it, since the key is what
+  // ends a registration that may still be live.
+  if (got === "refused") {
+    print(
+      "The sign-in service didn't accept this machine's proof just now. If this machine's clock is wrong, set it right first. Nothing was changed; try again.",
+    );
+    return { ok: false };
+  }
   if (got === "failed") {
     print(
       "Couldn't reach the sign-in service to end this machine's registration. Nothing was changed; try again in a minute.",
