@@ -119,16 +119,19 @@ made while nobody at all uses the Studio is learned at its next ask.
 
 The pass keys need the same care, since a restarted Studio has none in memory. `lib/signed-pass/kept-keys.mjs` `keptKeysFetch(file)` wraps
 the verifier's `fetchImpl`. Every good key set is saved, held to `persistFile`'s standard: an exclusive-create temporary name, 0600, then
-renamed into place. A keys fetch that fails is answered from the saved set while it's younger than 8 hours. The live set always replaces
+renamed into place. A keys fetch that fails is answered from the saved set while it's younger than 8 hours. That answer is marked
+(`x-openrig-kept-keys: 1`): the verifier uses its keys but still counts the fetch as failed, so a key the set lacks is "keys
+unavailable", never a sign-out, and the live set is asked for again at the failed-fetch pace. The live set always replaces
 the file when the issuer answers, and a kept set never extends a pass past its `exp`. Use both together: kept keys verify the pass, and
 the seed says who was seen live.
 
 ## Answering while the issuer is failing
 
-With `answerWhileFailing` (opt-in, off by default), a request whose last ask got no answer is answered by the outage rule at once, and the
-next ask runs behind it. That covers someone seen live, last said live, with the same epoch, not left out of an answer, and in no
+With `answerWhileFailing` (opt-in, off by default), while the issuer is failing now (the Studio's last ask went unanswered, within one
+poll window plus the ask's deadline, and no ask has been answered since), a request whose own last ask got no answer is answered by the
+outage rule at once, and the next ask runs behind it. That covers someone seen live, last said live, with the same epoch, not left out of an answer, and in no
 conflict. Without it, such a request waits for the next ask, up to its 10 s deadline, every time the issuer is asked again during a hang.
-The decision is the outage rule's own, so a healthy issuer is asked exactly as before. A known sign-out, ending, conflict or renewed epoch
+The decision is the outage rule's own, so a healthy issuer is asked exactly as before, however long ago an ask once failed. A known sign-out, ending, conflict or renewed epoch
 is refused at once, and the pass's `exp` still holds.
 
 ## Stability

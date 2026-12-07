@@ -98,3 +98,69 @@ test("kept keys: the temporary file is created exclusively with an unpredictable
   assert.match(src, /crypto\.randomBytes\(8\)\.toString\("hex"\)/);
   assert.match(src, /flag: "wx"/);
 });
+
+test("a kept answer verifies with its keys but still counts as a failed fetch: a rotated key is 'keys unavailable', and the live set is asked for again", async (t) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), "kept-keys-")),
+    file = path.join(d, "issuer-keys.json");
+  t.after(() => fs.rmSync(d, { recursive: true, force: true }));
+  const k2 = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const passWith = (key, kid) => {
+    const n = Math.floor(Date.now() / 1000),
+      h = b64({ alg: "ES256", kid, typ: PASS_TYP }),
+      p = b64({
+        iss: ISS,
+        aud: AUD,
+        sub: "a".repeat(24),
+        email: "m@example.com",
+        access: "owner",
+        workspace: "full",
+        epoch: "e".repeat(22),
+        jti: "j1",
+        iat: n,
+        exp: n + 600,
+      });
+    return `${h}.${p}.${crypto.sign("sha256", Buffer.from(`${h}.${p}`), { key, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+  };
+  const live = async () =>
+    new Response(JSON.stringify(JWKS), { headers: { "content-type": "application/json" } });
+  assert.equal(
+    (
+      await createPassVerifier({
+        issuer: ISS,
+        aud: AUD,
+        jwksUrl: `${ISS}/oidc/jwks`,
+        fetchImpl: keptKeysFetch(file, { fetchImpl: live }),
+      })(passWith(privateKey, "k1"))
+    ).ok,
+    true,
+  );
+  let calls = 0,
+    clock = Date.now();
+  const down = async () => {
+    calls++;
+    throw new Error("down");
+  };
+  const v = createPassVerifier({
+    issuer: ISS,
+    aud: AUD,
+    jwksUrl: `${ISS}/oidc/jwks`,
+    now: () => clock,
+    fetchImpl: keptKeysFetch(file, { fetchImpl: down }),
+  });
+  assert.equal((await v(passWith(privateKey, "k1"))).ok, true, "the kept key verifies");
+  assert.equal(
+    (await v(passWith(k2.privateKey, "k2"))).reason,
+    "keys unavailable",
+    "a key the kept set lacks: unavailable, not a sign-out",
+  );
+  const before = calls;
+  for (let i = 0; i < 3; i++) {
+    clock += 31_000;
+    await v(passWith(privateKey, "k1"));
+    await new Promise((r) => setImmediate(r));
+  }
+  assert.ok(
+    calls - before >= 3,
+    `the live set is asked for at the failed pace (${calls - before} asks in 93 s)`,
+  );
+});

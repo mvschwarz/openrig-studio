@@ -1248,3 +1248,132 @@ test("someone idle who signs out elsewhere is learned on another person's ask: n
   await d.advance(10_000);
   assert.equal((await c).ok, false);
 });
+
+const many = (p, i) => `${p}${String(i).padStart(23, "0")}`;
+for (const failMode of ["hang", "503"]) {
+  test(`answerWhileFailing needs the issuer failing NOW: one old ${failMode}, then a healthy issuer, and a sign-out is refused`, async (t) => {
+    const d = driven(t, {}, { answerWhileFailing: true });
+    const c1 = d.state.check(OWNER, EPOCH_A);
+    await d.advance(0);
+    assert.deepEqual(await c1, { ok: true });
+    if (failMode === "hang") d.h.statesDelay = 1e9;
+    else d.h.states = "down";
+    await d.advance(6_000);
+    const c2 = d.state.check(OWNER, EPOCH_A);
+    await d.advance(10_000);
+    assert.deepEqual(await c2, { ok: true, stale: true });
+    // The issuer recovers, the person signs out elsewhere, and the Studio sits idle for an hour.
+    d.h.statesDelay = 0;
+    d.h.states = "ok";
+    d.people.set(OWNER, { live: false });
+    await d.advance(3_600_000);
+    const c3 = d.state.check(OWNER, EPOCH_A);
+    await d.advance(0);
+    assert.deepEqual(await c3, { ok: false, reason: "session ended" });
+  });
+}
+
+test("held people ride only in the room left in the first request: they never push someone asking into a later request", async (t) => {
+  const d = driven(t, {}, { answerWhileFailing: true });
+  d.h.answer = (subs) =>
+    subs.map((sub) => d.statementFor(sub, { claims: { live: true, epoch: EPOCH_A } }));
+  for (const s of Array.from({ length: 40 }, (_, i) => many("h", i))) {
+    const c = d.state.check(s, EPOCH_A);
+    await d.advance(0);
+    assert.equal((await c).ok, true);
+  }
+  await d.advance(4_000);
+  d.h.statesDelay = 6_000; // slow but answering
+  const first = d.state.check(many("v", 999), EPOCH_A);
+  await d.advance(0);
+  const visitors = Array.from({ length: 40 }, (_, i) => d.state.check(many("v", i), EPOCH_A));
+  await d.advance(30_000);
+  assert.deepEqual(
+    (await Promise.all(visitors)).filter((r) => !r.ok),
+    [],
+    "no first visitor cut by the deadline",
+  );
+  await first;
+  const ask = d.h.asked.find((a) => a.subs.filter((s) => s.startsWith("v")).length === 40);
+  assert.ok(ask, "all 40 visitors in one request");
+  assert.equal(ask.subs.length, 64, "held people only filled the room left");
+});
+
+test("a bare poll asks held people a request's worth at a time, in turn: nobody held goes unasked", async (t) => {
+  const d = driven(t, {}, { answerWhileFailing: true });
+  d.h.answer = (subs) =>
+    subs.map((sub) => d.statementFor(sub, { claims: { live: true, epoch: EPOCH_A } }));
+  const held = Array.from({ length: 300 }, (_, i) => many("h", i));
+  for (let i = 0; i < held.length; i += 50)
+    await Promise.all(
+      held.slice(i, i + 50).map(async (s) => {
+        const c = d.state.check(s, EPOCH_A);
+        await d.advance(0);
+        return c;
+      }),
+    );
+  const c = d.state.check(OWNER, EPOCH_A);
+  await d.advance(0);
+  await c;
+  d.state.register(OWNER, EPOCH_A, () => {});
+  const start = d.h.asked.length;
+  d.h.statesDelay = 3_000;
+  await d.advance(60_000);
+  const polls = d.h.asked.slice(start);
+  assert.ok(
+    polls.every((a) => a.subs.length <= 64),
+    "one request per poll",
+  );
+  const seen = new Set(polls.flatMap((a) => a.subs));
+  assert.deepEqual(
+    held.filter((s) => !seen.has(s)),
+    [],
+    "every held person was asked within a minute",
+  );
+});
+
+test("a sign-out learned in an ask's first request is saved at once, and close() saves: a restart in an outage never brings it back", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "signed-pass-")),
+    file = path.join(dir, "sessions.json");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const d = driven(t, {}, { persistFile: file, answerWhileFailing: true });
+  d.h.answer = (subs) =>
+    subs.map((sub) =>
+      d.statementFor(sub, { claims: { live: true, epoch: sub === COLLEAGUE ? EPOCH_B : EPOCH_A } }),
+    );
+  {
+    const c = d.state.check(COLLEAGUE, EPOCH_B);
+    await d.advance(0);
+    assert.equal((await c).ok, true);
+  }
+  await d.advance(1);
+  await Promise.all(Array.from({ length: 70 }, (_, i) => d.state.check(many("h", i), EPOCH_A)));
+  await d.advance(0);
+  {
+    const c = d.state.check(OWNER, EPOCH_A);
+    await d.advance(0);
+    await c;
+  }
+  await d.advance(6_000);
+  // The colleague signs out elsewhere. The next ask's first request brings it; the next one hangs.
+  d.h.answer = (subs) => {
+    d.h.statesDelay = 1e9;
+    return subs.map((sub) =>
+      d.statementFor(sub, {
+        claims: sub === COLLEAGUE ? { live: false } : { live: true, epoch: EPOCH_A },
+      }),
+    );
+  };
+  d.state.register(OWNER, EPOCH_A, () => {});
+  await d.advance(3_000);
+  assert.ok(
+    !JSON.parse(fs.readFileSync(file, "utf8")).subjects.some((s) => s.sub === COLLEAGUE),
+    "saved as soon as that request's answers landed",
+  );
+  d.state.close();
+  const d2 = driven(t, {}, { persistFile: file, answerWhileFailing: true });
+  d2.h.statesDelay = 1e9;
+  const c = d2.state.check(COLLEAGUE, EPOCH_B);
+  await d2.advance(10_000);
+  assert.equal((await c).ok, false);
+});

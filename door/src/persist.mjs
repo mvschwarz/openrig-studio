@@ -39,7 +39,7 @@ export function keptKeysFetch(file, { fetchImpl = fetch, now = () => Date.now(),
   if (typeof file !== "string" || !path.isAbsolute(file)) throw new Error("the keys file must be an absolute path");
   const kept = () => {
     const body = readKept(file, { now: now(), maxAgeMs });
-    return body ? new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } }) : null;
+    return body ? new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json", "x-openrig-kept-keys": "1" } }) : null;   // marked: a verifier that reads it keeps the fetch "failed"
   };
   return async (url, init) => {
     let r;
