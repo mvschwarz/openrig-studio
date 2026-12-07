@@ -242,6 +242,8 @@ test("the settings: the Studio refuses to start without the pass and the mandato
     [{ SIGNIN_MODE: undefined }, /set SIGNIN_MODE=cloud-only/],
     [{ SIGNIN_MODE: "both" }, /set SIGNIN_MODE=cloud-only \(it is "both"\)/],
     [{ SIGNIN_MODE: "access-only" }, /set SIGNIN_MODE=cloud-only/],
+    [{ STUDIO_FILES_ONLY: "true" }, /STUDIO_FILES_ONLY must be 1, 0 or unset \(it is "true"\)/],
+    [{ STUDIO_FILES_ONLY: " 1" }, /STUDIO_FILES_ONLY must be 1, 0 or unset/],
     [
       { SIGNIN_STATE_KEY_FILE: undefined, SIGNIN_STATE_ENV: undefined },
       /needs the per-person session check: set SIGNIN_STATE_KEY_FILE and SIGNIN_STATE_ENV/,

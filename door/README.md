@@ -24,8 +24,8 @@ writing an issuer.
   signed-in requests.
 - **The pass is checked twice.** The door checks it, and so does Studio, through `@openrig/studio`'s signed-pass
   verifier ([contract/signed-pass.md](../contract/signed-pass.md)). A pass names who is signing in, which machine it's for,
-  and what they may do there. On the Studio's side that check is `@openrig/studio`'s `hooks/door.mjs` server hooks, named in
-  the Studio's `studio.json` (see "The sign-in door's hooks" in [contract/server-hooks.md](../contract/server-hooks.md)).
+  and what they may do there. On the Studio's side that check can be `@openrig/studio`'s `hooks/door.mjs` server hooks, when
+  they're named in the Studio's `studio.json` (`openrig-door setup` doesn't name them yet) (see "The sign-in door's hooks" in [contract/server-hooks.md](../contract/server-hooks.md)).
 - **Sessions end on time.** Live connections close when the pass expires, when the person signs out, or when the owner
   removes them. The close code says why: expired, ended (signed out or removed), access changed, or the sign-in can't be
   confirmed (see the signed-pass contract).

@@ -198,7 +198,7 @@ the public code in `lib/signed-pass/` (`contract/signed-pass.md`):
 | `SIGNIN_STATE_KEY_FILE`, `SIGNIN_STATE_ENV` | yes | The per-person session check: the state-read key's 0600 file, and this Studio's environment name |
 | `SIGNIN_ORIGINS` | for browsers | This Studio's own origins, comma-separated |
 | `SIGNIN_PASS_KEYS_FILE`, `SIGNIN_STATE_PERSIST_FILE` | no | Absolute paths that carry a restart through an issuer outage (`contract/signed-pass.md`) |
-| `STUDIO_FILES_ONLY` | no | `1`: everyone is files-only |
+| `STUDIO_FILES_ONLY` | no | `1`: everyone is files-only; unset, empty or `0`: off; any other value stops the Studio |
 
 A missing or malformed setting stops the boot (exit 1). `openrig-door setup` writes these settings for the Studio it composes.
 

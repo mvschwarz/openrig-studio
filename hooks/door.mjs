@@ -14,7 +14,8 @@
 //     sign-out or removal ends only their own pages and sockets.
 // The settings come from the environment and are all required but the two files that carry a restart through an issuer outage:
 //   SIGNIN_MODE=cloud-only, SIGNIN_PASS_ISSUER, SIGNIN_PASS_AUD, SIGNIN_PASS_JWKS_URL, SIGNIN_STATE_KEY_FILE, SIGNIN_STATE_ENV,
-//   SIGNIN_ORIGINS; optional SIGNIN_PASS_KEYS_FILE, SIGNIN_STATE_PERSIST_FILE and STUDIO_FILES_ONLY=1.
+//   and SIGNIN_ORIGINS for browsers (unset, every request that sends an Origin is refused); optional SIGNIN_PASS_KEYS_FILE,
+//   SIGNIN_STATE_PERSIST_FILE and STUDIO_FILES_ONLY=1.
 // Anything missing or malformed throws at install, so the Studio refuses to start rather than come up unchecked.
 //
 // A REFUSAL is a 403 with x-openrig-front-door: renew when the person's epoch moved (a door signs them in again silently; the shell
@@ -49,6 +50,13 @@ const optionalFile = (env, name) => {
 };
 
 // The door's settings, from the operator's environment only. Throws with the setting's own name when one is missing or malformed.
+const filesOnlyFrom = (v) => {
+  if (v === undefined || v === "" || v === "0") return false;
+  if (v === "1") return true;
+  throw new Error(
+    `STUDIO_FILES_ONLY must be 1, 0 or unset (it is ${JSON.stringify(String(v).slice(0, 40))})`,
+  );
+};
 export function readDoorConfig(env = process.env) {
   if (env.SIGNIN_MODE !== MODE)
     throw new Error(
@@ -83,8 +91,9 @@ export function readDoorConfig(env = process.env) {
     stateEnv,
     persistFile: optionalFile(env, "SIGNIN_STATE_PERSIST_FILE"),
     origins: originsFrom(env),
-    // A box whose Studio serves read-only Files to everyone, whatever their pass says.
-    filesOnly: env.STUDIO_FILES_ONLY === "1",
+    // A box whose Studio serves read-only Files to everyone, whatever their pass says. Only "1" turns it on and only unset, "" or "0"
+    // leave it off: any other value is malformed and stops the Studio, never a silent full access.
+    filesOnly: filesOnlyFrom(env.STUDIO_FILES_ONLY),
   };
 }
 
