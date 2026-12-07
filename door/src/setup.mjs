@@ -7,6 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { execFile } from "node:child_process";
+import { servicesOf } from "./config.mjs";
 
 export const LABEL = "ai.openrig.door";
 const xml = (s) => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -103,7 +104,7 @@ const portOf = (name) => /:(\d+)$/.exec(name)?.[1] ?? "443";
 const bare = (name) => name.replace(/:\d+$/, "");
 /** The Tailscale commands that carry each address to its door listener: Serve (tailnet only) or Funnel (public, chosen explicitly). */
 export const entranceCommands = (config, { funnel = false } = {}) =>
-  ["studio", "daemon"].map((to) => [
+  servicesOf(config).map((to) => [
     funnel ? "funnel" : "serve",
     "--bg",
     "--yes",
@@ -111,7 +112,7 @@ export const entranceCommands = (config, { funnel = false } = {}) =>
     `http://${config.listen[to]}`,
   ]);
 export const entranceOffCommands = (config) =>
-  ["studio", "daemon"].flatMap((to) => [
+  servicesOf(config).flatMap((to) => [
     ["funnel", `--https=${portOf(config.hosts[to])}`, "off"],
     ["serve", `--https=${portOf(config.hosts[to])}`, "off"],
   ]);
@@ -144,7 +145,7 @@ export async function readTailscale({ run = runCmd } = {}) {
 export function exposure({ config, ts, coreBind, studioUrl = null }) {
   const lines = [];
   let ok = true;
-  for (const to of ["studio", "daemon"]) {
+  for (const to of servicesOf(config)) {
     const name = config.hosts[to],
       hp = `${bare(name)}:${portOf(name)}`,
       url = `https://${name}/`,
@@ -174,7 +175,7 @@ export function exposure({ config, ts, coreBind, studioUrl = null }) {
   }
   // Anything else Tailscale sends straight to Core or the Studio skips the door.
   for (const [hp, proxy] of Object.entries(ts?.web ?? {}))
-    for (const to of ["studio", "daemon"])
+    for (const to of servicesOf(config))
       if (
         [config.upstreams[to], to === "studio" ? studioUrl : null].includes(
           proxy.replace(/\/+$/, ""),
@@ -326,10 +327,11 @@ export function listenerLines(addrs, port) {
 /** The daemon's settings for its HTTPS names (Core's config keys, read at its start). -> lines; a Core without the keys says so. */
 export async function daemonNames(config, { run = runCmd } = {}) {
   const lines = [];
-  const studioName = config.hosts.studio.replace(/:\d+$/, "");
+  // The name people reach this machine by: the Studio's, or with no Studio the daemon's own. Core matches hosts without a port.
+  const entrance = config.hosts.studio ?? config.hosts.daemon;
   for (const [key, value] of [
-    ["daemon.allowed_hosts", studioName],
-    ["daemon.allowed_origins", `https://${config.hosts.studio}`],
+    ["daemon.allowed_hosts", entrance.replace(/:\d+$/, "")],
+    ["daemon.allowed_origins", `https://${entrance}`],
   ]) {
     const r = await run("rig", ["config", "set", key, value]);
     lines.push(

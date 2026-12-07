@@ -85,3 +85,6 @@ export function readConfig(file) {
   return c;
 }
 export const writeConfig = (file, c) => writePrivate(file, JSON.stringify(c, null, 2) + "\n");
+/** The services this door serves, in order: the Studio when it has one, and always the daemon. A door with no Studio (daemon only)
+ *  has no studio key in its hosts, upstreams or listen. */
+export const servicesOf = (c) => ["studio", "daemon"].filter((to) => c?.hosts?.[to]);
