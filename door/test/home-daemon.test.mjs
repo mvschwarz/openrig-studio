@@ -78,8 +78,9 @@ test("a daemon already running for this home is seen even when nothing answers o
   assert.equal(daemonRunsUnsupervised({ unitExists: false, listeners: null, record: null }), false);
 });
 
-// A fake installed @openrig/cli: bin/rig links into the package, whose dist holds (or doesn't hold) the features' own strings.
-function fakeCli(t, { version, files }) {
+// A fake installed @openrig/cli: bin/rig links into the package, whose dist holds (or doesn't hold) the features' own strings; `rig --version`
+// prints rigVersion (the package's own unless a test says otherwise).
+function fakeCli(t, { version, files, rigVersion = version }) {
   const root = tmp(t, "door-cli-"),
     pkg = path.join(root, "lib", "node_modules", "@openrig", "cli");
   fs.mkdirSync(path.join(pkg, "dist", "commands"), { recursive: true });
@@ -92,47 +93,68 @@ function fakeCli(t, { version, files }) {
   fs.writeFileSync(path.join(pkg, "dist", "index.js"), "#!/usr/bin/env node\n");
   fs.mkdirSync(path.join(root, "bin"));
   fs.symlinkSync(path.join(pkg, "dist", "index.js"), path.join(root, "bin", "rig"));
+  const global = path.join(root, "lib", "node_modules");
   return {
     root,
-    run: async (file, argv) =>
-      file === "sh" && argv.join(" ").includes("command -v rig")
-        ? { code: 0, out: `${path.join(root, "bin", "rig")}\n` }
-        : file === "npm"
-          ? { code: 0, out: path.join(root, "lib", "node_modules") + "\n" }
-          : { code: 1, out: "" },
+    pkg,
+    global,
+    run: answers({ rigPath: path.join(root, "bin", "rig"), global, rigVersion }),
   };
 }
+/** run() answering `command -v rig`, `npm root -g` and `rig --version`; anything left out fails. */
+const answers =
+  ({ rigPath = null, global = null, rigVersion = null }) =>
+  async (file, argv) =>
+    file === "sh" && argv.join(" ").includes("command -v rig") && rigPath
+      ? { code: 0, out: `${rigPath}\n` }
+      : file === "npm" && global
+        ? { code: 0, out: `${global}\n` }
+        : file === "rig" && argv[0] === "--version" && rigVersion
+          ? { code: 0, out: `${rigVersion} (abc12345)\n` }
+          : { code: 1, out: "" };
+const NEWER = {
+  "commands/host.js": 'opt("--headers-file <path>")',
+  "client.js": "process.env.OPENRIG_HEADERS_FILE",
+};
+const OLDER = { "commands/host.js": 'opt("--url <url>")', "client.js": "process.env.OPENRIG_URL" };
 
 test("what this device's rig can do through a door, from its installed package: a host's --headers-file and OPENRIG_HEADERS_FILE", async (t) => {
-  const newer = fakeCli(t, {
-    version: "0.8.0",
-    files: {
-      "commands/host.js": 'opt("--headers-file <path>")',
-      "client.js": "process.env.OPENRIG_HEADERS_FILE",
-    },
-  });
+  const newer = fakeCli(t, { version: "0.8.0", files: NEWER }),
+    old = fakeCli(t, { version: "0.7.30", files: OLDER });
   assert.deepEqual(await rigDoorSupport({ run: newer.run }), {
     version: "0.8.0",
     headers: true,
     url: true,
-  });
-  const old = fakeCli(t, {
-    version: "0.7.30",
-    files: { "commands/host.js": 'opt("--url <url>")', "client.js": "process.env.OPENRIG_URL" },
   });
   assert.deepEqual(await rigDoorSupport({ run: old.run }), {
     version: "0.7.30",
     headers: false,
     url: false,
   });
-  // Found through npm's global root when rig isn't on PATH.
-  const npmOnly = {
-    run: async (file) =>
-      file === "npm"
-        ? { code: 0, out: path.join(newer.root, "lib", "node_modules") + "\n" }
-        : { code: 1, out: "" },
-  };
-  assert.equal((await rigDoorSupport(npmOnly)).url, true);
-  // Nowhere to read: unknown (the door then shows its lines as before).
-  assert.equal(await rigDoorSupport({ run: async () => ({ code: 1, out: "" }) }), null);
+  // Found through npm's global root when rig's own path leads nowhere, as long as it's the version rig reports.
+  assert.equal(
+    (await rigDoorSupport({ run: answers({ global: newer.global, rigVersion: "0.8.0" }) })).url,
+    true,
+  );
+  // A stale global package beside a newer rig: no answer, never a wrong "update".
+  assert.equal(
+    await rigDoorSupport({ run: answers({ global: old.global, rigVersion: "0.8.0" }) }),
+    null,
+  );
+  // rig can't say its version: no answer either; nowhere to read: unknown. The door then shows its lines as before.
+  assert.equal(await rigDoorSupport({ run: answers({ global: newer.global }) }), null);
+  assert.equal(await rigDoorSupport({ run: answers({}) }), null);
+});
+
+test("a rig that's a wrapper script (exec node /…/dist/bin-wrapper.js) leads to the package it runs", async (t) => {
+  const real = fakeCli(t, { version: "0.8.0", files: NEWER });
+  const wrapper = path.join(tmp(t, "door-wrap-"), "rig");
+  fs.writeFileSync(
+    wrapper,
+    `#!/bin/sh\nexec /usr/bin/node ${path.join(real.pkg, "dist", "index.js")} "$@"\n`,
+  );
+  assert.deepEqual(
+    await rigDoorSupport({ run: answers({ rigPath: wrapper, rigVersion: "0.8.0" }) }),
+    { version: "0.8.0", headers: true, url: true },
+  );
 });

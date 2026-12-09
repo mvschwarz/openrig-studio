@@ -409,10 +409,18 @@ function distFiles(dir, out = [], depth = 0) {
   }
   return out;
 }
+/** A file and its next six parent folders, where a package's package.json may be. */
+const upFrom = (file) => {
+  const out = [];
+  for (let i = 0, d = path.dirname(file); i < 6; i++, d = path.dirname(d)) out.push(d);
+  return out;
+};
 /**
- * What this device's rig can do through a sign-in door, read from its installed @openrig/cli (the package behind `rig`, else npm's global
- * one): `headers`, a host's --headers-file (rig host pair and edit), and `url`, OPENRIG_URL with OPENRIG_HEADERS_FILE. Both came after
- * OpenRig 0.7.30. -> { version, headers, url }, or null when the package can't be found (then the door says what it would have).
+ * What this device's rig can do through a sign-in door, read from its installed @openrig/cli: `headers`, a host's --headers-file (rig
+ * host pair and edit), and `url`, OPENRIG_URL with OPENRIG_HEADERS_FILE. Both came after OpenRig 0.7.30. The package is the one behind
+ * `rig` (its link, or a path a wrapper script runs), else npm's global one, and is trusted only when its version is the one `rig
+ * --version` prints: a stale global package beside a newer rig is no answer. -> { version, headers, url }, or null when no matching
+ * package is found (then the door shows its lines as before, never a wrong "update").
  */
 export async function rigDoorSupport({ run = runCmd } = {}) {
   const dirs = [];
@@ -420,14 +428,20 @@ export async function rigDoorSupport({ run = runCmd } = {}) {
   const bin = which?.code === 0 ? which.out.trim().split("\n")[0] : "";
   if (bin) {
     try {
-      let d = path.dirname(fs.realpathSync(bin));
-      for (let i = 0; i < 6; i++, d = path.dirname(d)) dirs.push(d);
+      const real = fs.realpathSync(bin);
+      dirs.push(...upFrom(real));
+      // A wrapper script (`exec node /…/dist/bin-wrapper.js "$@"`): the files it names.
+      const head = fs.readFileSync(real, "utf8").slice(0, 65536);
+      for (const m of head.matchAll(/\/[^\s"'`]+\.(?:m?js|cjs)/g))
+        if (fs.existsSync(m[0])) dirs.push(...upFrom(m[0]));
     } catch {
       /* not a file we can follow */
     }
   }
   const root = (await run("npm", ["root", "-g"]).catch(() => null))?.out?.trim();
   if (root) dirs.push(path.join(root, "@openrig", "cli"));
+  const said = (await run("rig", ["--version"]).catch(() => null))?.out ?? "";
+  const rigVersion = /^\s*v?(\d+\.\d+\.\d+[^\s()]*)/.exec(said)?.[1] ?? "";
   for (const d of dirs) {
     let pkg;
     try {
@@ -436,6 +450,7 @@ export async function rigDoorSupport({ run = runCmd } = {}) {
       continue;
     }
     if (pkg?.name !== "@openrig/cli") continue;
+    if (!rigVersion || pkg.version !== rigVersion) continue;
     let headers = false,
       url = false;
     for (const f of distFiles(path.join(d, "dist"))) {
