@@ -102,7 +102,8 @@ as the page where the owner chooses who can open the machine, and Studio links t
 
 After `login`, the pass is a file the CLI sends on every request: set `OPENRIG_URL` to the door's daemon address and
 `OPENRIG_HEADERS_FILE` to that file, or give another machine's host entry `--headers-file`. `login` prints both lines
-with the right address.
+with the right address when this device's rig can use them (both need an OpenRig newer than 0.7.30); otherwise it says
+to update OpenRig here, and gives a `curl -H @<file>` line that reads the daemon through the door until then.
 
 ## Daemon only
 

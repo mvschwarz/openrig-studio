@@ -31,6 +31,9 @@ import {
   exposure,
   runCmd,
   listenersOn,
+  homeDaemonRecord,
+  daemonRunsUnsupervised,
+  rigDoorSupport,
   listenerLines,
   daemonNames,
   daemonUnitFor,
@@ -109,6 +112,7 @@ export async function register({
   print = console.log,
   fetchImpl = fetch,
   wait,
+  homeDaemon = () => DEFAULT_UPSTREAMS.daemon,
 }) {
   issuer = exactIssuer(issuer);
   if (!studio && !daemon)
@@ -176,7 +180,14 @@ export async function register({
     stateEnv: got.state_env,
     ...(workspaceId(got.workspace_id) ? { workspaceId: got.workspace_id } : {}),
     hosts,
-    upstreams: only({ ...DEFAULT_UPSTREAMS, ...(prev?.upstreams ?? {}), ...upstreams }),
+    // The daemon: this home's own when the command line asks (homeDaemon: its published port, or OPENRIG_PORT), unless a flag or an
+    // earlier setup named one.
+    upstreams: only({
+      ...DEFAULT_UPSTREAMS,
+      daemon: homeDaemon(),
+      ...(prev?.upstreams ?? {}),
+      ...upstreams,
+    }),
     listen: only({ ...DEFAULT_LISTEN, ...(prev?.listen ?? {}), ...listen }),
     id: prev?.id ?? crypto.randomBytes(12).toString("base64url"),
     registeredAt: new Date().toISOString(),
@@ -419,6 +430,7 @@ export async function login({
   print = console.log,
   fetchImpl = fetch,
   wait,
+  rigCan = rigDoorSupport,
 }) {
   const at = publicName(site);
   const r = await fetchImpl(`https://${at}${ABOUT_PATH}`, {
@@ -474,13 +486,27 @@ export async function login({
   const headersFile = path.join(dir, "headers");
   writeHeaders(headersFile, got.studio_token);
   print(`Signed in. Keep it signed in with: openrig-door renew --site ${at} --watch`);
-  print(
-    `Use it with rig: OPENRIG_URL=https://${daemonName} OPENRIG_HEADERS_FILE=${headersFile} rig ps`,
-  );
-  print(
-    `To pair a machine with it: rig host pair https://${daemonName} --headers-file ${headersFile}`,
-  );
-  print(`For a machine already paired: rig host edit <id> --headers-file ${headersFile}`);
+  // Each rig line only where this device's rig can do it (both came after OpenRig 0.7.30); otherwise what works now, and what to update.
+  // When its package can't be found, the lines are shown as before.
+  const can = await Promise.resolve(rigCan()).catch(() => null);
+  const older = can?.version ? `OpenRig ${can.version}` : "this OpenRig";
+  if (!can || can.url)
+    print(
+      `Use it with rig: OPENRIG_URL=https://${daemonName} OPENRIG_HEADERS_FILE=${headersFile} rig ps`,
+    );
+  else
+    print(
+      `This device's rig (${older}) can't go through a sign-in door yet: update OpenRig here to use it with rig. Until then: curl -H @${headersFile} https://${daemonName}/api/ps`,
+    );
+  if (!can || can.headers) {
+    print(
+      `To pair a machine with it: rig host pair https://${daemonName} --headers-file ${headersFile}`,
+    );
+    print(`For a machine already paired: rig host edit <id> --headers-file ${headersFile}`);
+  } else
+    print(
+      `To pair a machine with it, update OpenRig here first: ${older} can't send a door's pass to another machine.`,
+    );
   return { headersFile, client: about.client, dir };
 }
 
@@ -708,6 +734,7 @@ export async function setup({
   platform = process.platform,
   entranceWaitMs,
   now,
+  homeDaemon,
 }) {
   const f = files(ensureHome(home));
   let c = fs.existsSync(f.config) ? readConfig(f.config) : null;
@@ -723,7 +750,18 @@ export async function setup({
       throw new Error(
         "first setup needs --issuer and this machine's address (like your-mac.your-tailnet.ts.net): --studio <name> for the Studio and the daemon, or --daemon <name> for the daemon only",
       );
-    c = await register({ home, issuer, studio, daemon, name, upstreams, print, fetchImpl, wait });
+    c = await register({
+      home,
+      issuer,
+      studio,
+      daemon,
+      name,
+      upstreams,
+      print,
+      fetchImpl,
+      wait,
+      ...(homeDaemon ? { homeDaemon } : {}),
+    });
   }
   // Core listens on this machine only, so the door is the one way in. (Its startup env for the HTTPS names is Core's to carry.)
   const bind = await run("rig", ["config", "set", "daemon.host", "127.0.0.1"]);
@@ -755,10 +793,13 @@ export async function setup({
   if (entry && fs.existsSync(entry)) {
     const port = Number(new URL(c.upstreams.daemon).port) || 7433;
     const reverseEntrance = `http://${c.listen.daemon}`;
+    const openrigHome = path.resolve(
+      process.env.OPENRIG_HOME || path.join(os.homedir(), ".openrig"),
+    );
     const unit = daemonUnitFor({
       platform,
       entry,
-      openrigHome: path.resolve(process.env.OPENRIG_HOME || path.join(os.homedir(), ".openrig")),
+      openrigHome,
       port,
       reverseEntrance,
     });
@@ -767,7 +808,11 @@ export async function setup({
       unit,
       run,
       reverseEntrance,
-      daemonRunningUnsupervised: !fs.existsSync(unit.file) && Array.isArray(up) && up.length > 0,
+      daemonRunningUnsupervised: daemonRunsUnsupervised({
+        unitExists: fs.existsSync(unit.file),
+        listeners: up,
+        record: homeDaemonRecord({ openrigHome }),
+      }),
     });
     for (const l of d.lines) print(l);
     if (!d.ok)
