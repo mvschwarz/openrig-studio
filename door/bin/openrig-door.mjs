@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // openrig-door: an optional sign-in door for one machine's OpenRig daemon and, when it has one, its Studio. See README.md.
 import { homeDir } from "../src/config.mjs";
+import { homeDaemonUpstream } from "../src/setup.mjs";
 import {
   register,
   serve,
@@ -61,6 +62,7 @@ try {
         ...(a["studio-upstream"] ? { studio: a["studio-upstream"] } : {}),
         ...(a["daemon-upstream"] ? { daemon: a["daemon-upstream"] } : {}),
       },
+      homeDaemon: () => homeDaemonUpstream(),
     });
   } else if (cmd === "setup") {
     const r = await setup({
@@ -74,6 +76,7 @@ try {
         ...(a["studio-upstream"] ? { studio: a["studio-upstream"] } : {}),
         ...(a["daemon-upstream"] ? { daemon: a["daemon-upstream"] } : {}),
       },
+      homeDaemon: () => homeDaemonUpstream(),
     });
     if (!r.ok) process.exit(1);
   } else if (cmd === "status") {

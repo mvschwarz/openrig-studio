@@ -343,6 +343,132 @@ export async function daemonNames(config, { run = runCmd } = {}) {
   return lines;
 }
 
+// ---- this home's own daemon -------------------------------------------------------------------------------------------------------------
+/** Whether a process id is alive on this machine (a signal-0 probe; EPERM means it exists under another user). */
+const pidAlive = (pid) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e?.code === "EPERM";
+  }
+};
+/** The daemon this OpenRig home's `rig daemon start` published (OPENRIG_HOME/daemon.json: pid, port, host), when that process is alive;
+ *  else null. Core's own client reads the same file for this home's daemon. */
+export function homeDaemonRecord({
+  openrigHome = path.resolve(process.env.OPENRIG_HOME || path.join(os.homedir(), ".openrig")),
+  alive = pidAlive,
+} = {}) {
+  try {
+    const s = JSON.parse(fs.readFileSync(path.join(openrigHome, "daemon.json"), "utf8"));
+    if (
+      !Number.isSafeInteger(s?.pid) ||
+      s.pid <= 0 ||
+      !Number.isInteger(s.port) ||
+      s.port < 1 ||
+      s.port > 65535
+    )
+      return null;
+    return alive(s.pid) ? { pid: s.pid, port: s.port } : null;
+  } catch {
+    return null;
+  }
+}
+/** The daemon a door fronts when it isn't told one: this home's running daemon (its published port), else OPENRIG_PORT, else Core's
+ *  7433. Always on loopback (setup puts Core there). A door that guessed 7433 while this home's daemon ran on another port started a
+ *  second daemon on the same home. */
+export function homeDaemonUpstream({ record = homeDaemonRecord(), env = process.env } = {}) {
+  const fromEnv =
+    /^\d{1,5}$/.test(String(env.OPENRIG_PORT ?? "")) &&
+    Number(env.OPENRIG_PORT) >= 1 &&
+    Number(env.OPENRIG_PORT) <= 65535
+      ? Number(env.OPENRIG_PORT)
+      : null;
+  return `http://127.0.0.1:${record?.port ?? fromEnv ?? 7433}`;
+}
+/** Whether this home's daemon already runs outside the door's supervisor unit: no unit yet, and either something listens on the port the
+ *  unit would use or this home's published daemon is alive (on any port). Setup then stops rather than start a second daemon on one home. */
+export const daemonRunsUnsupervised = ({ unitExists, listeners, record }) =>
+  !unitExists && ((Array.isArray(listeners) && listeners.length > 0) || !!record);
+
+// ---- what this device's rig can do through a door -----------------------------------------------------------------------------------
+/** The JavaScript files of a package's dist folder (bounded), for a feature check by its own strings. */
+function distFiles(dir, out = [], depth = 0) {
+  if (depth > 6 || out.length > 3000) return out;
+  let entries;
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return out;
+  }
+  for (const e of entries) {
+    if (e.name === "node_modules") continue;
+    const p = path.join(dir, e.name);
+    if (e.isDirectory()) distFiles(p, out, depth + 1);
+    else if (/\.(m?js|cjs)$/.test(e.name)) out.push(p);
+  }
+  return out;
+}
+/** A file and its next six parent folders, where a package's package.json may be. */
+const upFrom = (file) => {
+  const out = [];
+  for (let i = 0, d = path.dirname(file); i < 6; i++, d = path.dirname(d)) out.push(d);
+  return out;
+};
+/**
+ * What this device's rig can do through a sign-in door, read from its installed @openrig/cli: `headers`, a host's --headers-file (rig
+ * host pair and edit), and `url`, OPENRIG_URL with OPENRIG_HEADERS_FILE. Both came after OpenRig 0.7.30. The package is the one behind
+ * `rig` (its link, or a path a wrapper script runs), else npm's global one, and is trusted only when its version is the one `rig
+ * --version` prints: a stale global package beside a newer rig is no answer. -> { version, headers, url }, or null when no matching
+ * package is found (then the door shows its lines as before, never a wrong "update").
+ */
+export async function rigDoorSupport({ run = runCmd } = {}) {
+  const dirs = [];
+  const which = await run("sh", ["-c", "command -v rig"]).catch(() => null);
+  const bin = which?.code === 0 ? which.out.trim().split("\n")[0] : "";
+  if (bin) {
+    try {
+      const real = fs.realpathSync(bin);
+      dirs.push(...upFrom(real));
+      // A wrapper script (`exec node /…/dist/bin-wrapper.js "$@"`): the files it names.
+      const head = fs.readFileSync(real, "utf8").slice(0, 65536);
+      for (const m of head.matchAll(/\/[^\s"'`]+\.(?:m?js|cjs)/g))
+        if (fs.existsSync(m[0])) dirs.push(...upFrom(m[0]));
+    } catch {
+      /* not a file we can follow */
+    }
+  }
+  const root = (await run("npm", ["root", "-g"]).catch(() => null))?.out?.trim();
+  if (root) dirs.push(path.join(root, "@openrig", "cli"));
+  const said = (await run("rig", ["--version"]).catch(() => null))?.out ?? "";
+  const rigVersion = /^\s*v?(\d+\.\d+\.\d+[^\s()]*)/.exec(said)?.[1] ?? "";
+  for (const d of dirs) {
+    let pkg;
+    try {
+      pkg = JSON.parse(fs.readFileSync(path.join(d, "package.json"), "utf8"));
+    } catch {
+      continue;
+    }
+    if (pkg?.name !== "@openrig/cli") continue;
+    if (!rigVersion || pkg.version !== rigVersion) continue;
+    let headers = false,
+      url = false;
+    for (const f of distFiles(path.join(d, "dist"))) {
+      let text;
+      try {
+        text = fs.readFileSync(f, "utf8");
+      } catch {
+        continue;
+      }
+      headers ||= text.includes("--headers-file");
+      url ||= text.includes("OPENRIG_HEADERS_FILE");
+      if (headers && url) break;
+    }
+    return { version: typeof pkg.version === "string" ? pkg.version : "", headers, url };
+  }
+  return null;
+}
+
 // ---- the daemon under the platform's supervisor (Core's getting-started "Run the daemon under a supervisor") ------------------------
 // The supervisor runs the daemon ENTRY in the foreground (never `rig daemon start`, which detaches), with the daemon's environment in
 // the unit, and OPENRIG_BIND_HOST=127.0.0.1 so it listens on this machine only whatever else is configured. A unit the person already

@@ -647,6 +647,7 @@ test("login through the daemon's address: the door says where its daemon is, and
     fetchImpl,
     wait: async () => {},
     print: (l) => said.push(l),
+    rigCan: async () => ({ version: "0.8.0", headers: true, url: true }),
   });
   assert.equal(r.client, "stcCLIENT");
   const site = JSON.parse(fs.readFileSync(path.join(r.dir, "site.json"), "utf8"));
@@ -729,6 +730,7 @@ test("login at a door that doesn't name its daemon (an earlier version) keeps th
     fetchImpl,
     wait: async () => {},
     print: (l) => said.push(l),
+    rigCan: async () => ({ version: "0.8.0", headers: true, url: true }),
   });
   assert.ok(said.some((s) => s.startsWith(`Use it with rig: OPENRIG_URL=https://${NAME}:8443 `)));
   assert.equal(
@@ -760,4 +762,113 @@ test("a device signed in by an earlier version (site.json names a studio) is sti
   });
   assert.deepEqual(out, { ok: true, signedOut: true });
   assert.equal(fs.existsSync(dir), false);
+});
+
+// ---- this home's daemon, and the rig lines this device can run -------------------------------------------------------------------------
+test("register fronts this home's own daemon when the command line passes it (a lane's OPENRIG_PORT); a flag still wins", async (t) => {
+  const i = fakeIssuer();
+  const own = await register({
+    home: tmp(t, "door-d-home-"),
+    issuer: "https://issuer.example",
+    daemon: NAME,
+    fetchImpl: i.fetchImpl,
+    wait: async () => {},
+    print: () => {},
+    homeDaemon: () => "http://127.0.0.1:41044",
+  });
+  assert.deepEqual(own.upstreams, { daemon: "http://127.0.0.1:41044" });
+  const flag = await register({
+    home: tmp(t, "door-d-home2-"),
+    issuer: "https://issuer.example",
+    daemon: NAME,
+    fetchImpl: fakeIssuer().fetchImpl,
+    wait: async () => {},
+    print: () => {},
+    homeDaemon: () => "http://127.0.0.1:41044",
+    upstreams: { daemon: "http://127.0.0.1:7500" },
+  });
+  assert.deepEqual(flag.upstreams, { daemon: "http://127.0.0.1:7500" });
+});
+
+/** A login against a door that names its daemon, with this device's rig as `rigCan` says. -> the printed lines and the result. */
+async function loginWith(t, rigCan) {
+  const base = tmp(t, "door-d-login-rig-"),
+    said = [];
+  const fetchImpl = async (url) => {
+    const u = String(url);
+    if (u === `https://${NAME}/.openrig/door/about`)
+      return new Response(
+        JSON.stringify({
+          id: "door-id",
+          issuer: "https://issuer.example",
+          client: "stcCLIENT",
+          daemon: NAME,
+        }),
+      );
+    if (u.endsWith("/oidc/device"))
+      return new Response(
+        JSON.stringify({
+          device_code: "d",
+          user_code: "U",
+          verification_uri_complete: "https://issuer.example/device?code=U",
+        }),
+      );
+    if (u.endsWith("/oidc/token"))
+      return new Response(JSON.stringify({ studio_token: "a.b.c", refresh_token: "ordr1_x" }));
+    return new Response(null, { status: 404 });
+  };
+  const r = await login({
+    site: NAME,
+    base,
+    fetchImpl,
+    wait: async () => {},
+    print: (l) => said.push(l),
+    rigCan,
+  });
+  return { said, r };
+}
+
+test("login on a device whose rig can't go through a door yet (OpenRig 0.7.30): no rig line it can't run; a curl line that works, and what to update", async (t) => {
+  const { said, r } = await loginWith(t, async () => ({
+    version: "0.7.30",
+    headers: false,
+    url: false,
+  }));
+  assert.ok(
+    !said.some(
+      (s) =>
+        s.startsWith("Use it with rig:") ||
+        s.includes("rig host pair") ||
+        s.includes("rig host edit"),
+    ),
+    said.join("\n"),
+  );
+  assert.ok(
+    said.includes(
+      `This device's rig (OpenRig 0.7.30) can't go through a sign-in door yet: update OpenRig here to use it with rig. Until then: curl -H @${r.headersFile} https://${NAME}/api/ps`,
+    ),
+  );
+  assert.ok(
+    said.includes(
+      "To pair a machine with it, update OpenRig here first: OpenRig 0.7.30 can't send a door's pass to another machine.",
+    ),
+  );
+  // A rig that can do both: the lines as before. Its package not found: the lines as before too (nothing to say otherwise).
+  for (const can of [
+    async () => ({ version: "0.8.0", headers: true, url: true }),
+    async () => null,
+  ]) {
+    const { said: s2, r: r2 } = await loginWith(t, can);
+    assert.ok(
+      s2.includes(
+        `Use it with rig: OPENRIG_URL=https://${NAME} OPENRIG_HEADERS_FILE=${r2.headersFile} rig ps`,
+      ),
+    );
+    assert.ok(
+      s2.includes(
+        `To pair a machine with it: rig host pair https://${NAME} --headers-file ${r2.headersFile}`,
+      ),
+    );
+    assert.ok(!s2.some((x) => x.includes("curl -H")));
+  }
 });
