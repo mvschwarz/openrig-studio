@@ -45,10 +45,17 @@ import {
   recordExtensions,
   runReleaseHelper,
 } from "../lib/releases/workspace.mjs";
+import { studioRoot } from "./studio-root.mjs";
 
 // The studio directory is given, not assumed — this tool ships with the SDK
-// and installs into whatever studio you point it at.
-const STUDIO = path.resolve(process.env.OPENRIG_STUDIO_DIR || process.cwd());
+// and installs into whatever studio you point it at. Never into a release, and
+// never the current folder by default (studio-root.mjs).
+const root = studioRoot();
+if (!root.dir) {
+  console.error(root.why);
+  process.exit(2);
+}
+const STUDIO = root.dir;
 const CONFIG_PATH = path.join(STUDIO, "studio.json");
 
 const argv = process.argv.slice(2);

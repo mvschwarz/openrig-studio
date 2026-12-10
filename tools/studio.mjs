@@ -69,8 +69,15 @@ import { createSupervisor, listening } from "./supervise.mjs";
 import { allocatePorts } from "./ports.mjs";
 import { randomBytes, createHash } from "node:crypto";
 import { pathToFileURL, fileURLToPath } from "node:url";
+import { studioRoot } from "./studio-root.mjs";
 
-const STUDIO = path.resolve(process.env.OPENRIG_STUDIO_DIR || process.cwd());
+// Never a release or the SDK, and never the current folder by default (studio-root.mjs): this tool writes its runtime files there.
+const root = studioRoot();
+if (!root.dir) {
+  console.error(`studio: ${root.why}`);
+  process.exit(2);
+}
+const STUDIO = root.dir;
 const cfgPath = path.join(STUDIO, "studio.json");
 if (!fs.existsSync(cfgPath)) {
   console.error(`studio: no studio.json in ${STUDIO}. Scaffold one with create-studio.`);
