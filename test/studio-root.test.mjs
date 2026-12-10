@@ -85,3 +85,16 @@ test("the installer itself, run from inside a release's tools folder with nothin
   assert.ok(fs.existsSync(path.join(studio, "studio.json")));
   assert.notEqual(r.status, null, r.stdout + r.stderr);
 });
+
+test("the SDK's own example Studio (examples/studio-quickstart, as the README runs it) is taken; the SDK's tools/ is not", () => {
+  const quick = path.join(SDK_DIR, "examples", "studio-quickstart");
+  assert.ok(
+    fs.existsSync(path.join(quick, "studio.json")),
+    "the documented example is in the checkout",
+  );
+  assert.deepEqual(studioRoot({ env: { OPENRIG_STUDIO_DIR: quick }, cwd: "/" }), { dir: quick });
+  assert.match(
+    String(studioRoot({ env: { OPENRIG_STUDIO_DIR: path.join(SDK_DIR, "tools") }, cwd: "/" }).why),
+    /inside the SDK/,
+  );
+});

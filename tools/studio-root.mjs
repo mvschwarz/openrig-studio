@@ -8,7 +8,8 @@
 //
 // So the Studio is OPENRIG_STUDIO_DIR when it's given, else the nearest folder above the current one that is a Studio's
 // own (it holds studio.json or .studio-release). Either way it's refused, with nothing written, when its real path is
-// inside a release tree or inside this SDK's own folder. With no such folder, the tool says so: it never guesses.
+// inside a release tree, or inside this SDK without a studio.json of its own (examples/studio-quickstart is a Studio;
+// the SDK's tools/ isn't). With no such folder, the tool says so: it never guesses.
 
 import fs from "node:fs";
 import path from "node:path";
@@ -46,10 +47,13 @@ export function studioRoot({
   exists = fs.existsSync,
   sdk = SDK_DIR,
 } = {}) {
+  // Inside the SDK, only a Studio of its own (with studio.json, like examples/studio-quickstart) is taken; the SDK's own folders aren't.
+  const sdkNotStudio = (/** @type {string} */ dir) =>
+    insideSdk(dir, sdk) && !exists(path.join(dir, "studio.json"));
   const check = (/** @type {string} */ dir) =>
     insideRelease(dir)
       ? { why: NOT_HERE(dir, "inside a release") }
-      : insideSdk(dir, sdk)
+      : sdkNotStudio(dir)
         ? { why: NOT_HERE(dir, "inside the SDK") }
         : { dir };
   const given = env.OPENRIG_STUDIO_DIR;
@@ -57,7 +61,7 @@ export function studioRoot({
   for (let dir = path.resolve(cwd); ; dir = path.dirname(dir)) {
     if (
       !insideRelease(dir) &&
-      !insideSdk(dir, sdk) &&
+      !sdkNotStudio(dir) &&
       (exists(path.join(dir, "studio.json")) || exists(path.join(dir, ".studio-release")))
     )
       return { dir };
