@@ -309,3 +309,24 @@ test("people list: ended admission and failed, oversized or malformed Cloud answ
     assert.equal(JSON.parse(r.body).why, why);
   }
 });
+
+
+test("local leave clears only this browser's door and flow cookies, with no back-channel", () => {
+  const { s, calls } = signin(), r = res();
+  const flow = "__Host-orc_doorflow_" + "a".repeat(16);
+  const back = "https://app.example/signout?return=owned-test";
+  s.leave({ method: "GET", url: "/.openrig/signin/leave?" + new URLSearchParams({ back }), headers: { cookie: "__Host-orc_door=browser-A; " + flow + "=flow-A; other=keep" } }, r);
+  assert.equal(r.status, 303); assert.equal(r.headers.location, back); assert.equal(calls.length, 0);
+  assert.deepEqual(r.headers["set-cookie"], ["__Host-orc_door=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax", flow + "=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax"]);
+});
+for (const back of ["https://elsewhere.example/", "http://app.example/", "https://app.example:444/", "https://name:pass@app.example/", "/relative"]) test("local leave refuses a foreign or malformed return " + back, () => {
+  const { s, calls } = signin(), r = res();
+  s.leave({ method: "GET", url: "/.openrig/signin/leave?" + new URLSearchParams({ back }), headers: {} }, r);
+  assert.equal(r.status, 400); assert.equal(r.headers["set-cookie"], undefined); assert.equal(calls.length, 0);
+});
+test("local leave with no pass returns to the issuer; other methods refuse", () => {
+  const { s } = signin(); const r = res();
+  s.leave({ method: "GET", url: "/.openrig/signin/leave?back=https%3A%2F%2Fapp.example%2Fsignout", headers: {} }, r);
+  assert.equal(r.status, 303); assert.equal(r.headers["set-cookie"].length, 1);
+  const bad = res(); s.leave({ method: "POST", url: "/.openrig/signin/leave", headers: {} }, bad); assert.equal(bad.status, 405);
+});

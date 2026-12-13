@@ -9,6 +9,7 @@ export const SIGNIN_PREFIX = "/.openrig/signin/";
 export const START_PATH = "/.openrig/signin/start";
 export const CALLBACK_PATH = "/.openrig/signin/callback";
 export const SIGNOUT_PATH = "/.openrig/signin/signout";
+export const LEAVE_PATH = "/.openrig/signin/leave";
 export const PEOPLE_PATH = "/.openrig/signin/people";
 export const MAX_PEOPLE_BYTES = 256 * 1024,
   MAX_PEOPLE = 500;
@@ -268,6 +269,22 @@ export function createSignin(cfg) {
     });
     res.end();
   }
+  /** Issuer's browser-only sign-out: clear this door's own cookies, never call the issuer. */
+  function leave(req, res) {
+    const headers = { "cache-control": "no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" };
+    if (req.method !== "GET") { res.writeHead(405, { ...headers, allow: "GET" }); return res.end(); }
+    let back;
+    try {
+      const raw = new URL(req.url ?? "/", "https://local.invalid").searchParams.get("back");
+      if (!raw || raw.length > 8192 || /[\u0000-\u0020\u007f-\u009f]/.test(raw)) throw new Error("return");
+      back = new URL(raw);
+      if (back.origin !== new URL(cfg.issuer).origin || back.username || back.password || back.hash) throw new Error("return");
+    } catch { res.writeHead(400, headers); return res.end(); }
+    const cleared = [cookie(DOOR_COOKIE, "", 0)];
+    for (const name of readCookies(req.headers?.cookie).keys()) if (name.startsWith(FLOW_COOKIE_PREFIX)) cleared.push(cookie(name, "", 0));
+    res.writeHead(303, { ...headers, location: back.href, "set-cookie": cleared });
+    return res.end();
+  }
   /** Same-origin sign-out: end this person's sessions at the issuer (its Studio sign-out back-channel), then clear the local cookie. */
   async function signout(req, res) {
     if (req.method !== "POST" || req.headers.origin !== `https://${cfg.host}`) {
@@ -398,5 +415,5 @@ export function createSignin(cfg) {
       ? answer(200, { ok: true, ...body })
       : answer(502, { ok: false, why: "unavailable" });
   }
-  return { start, callback: callbackHandler, signout, peopleList };
+  return { start, callback: callbackHandler, signout, leave, peopleList };
 }

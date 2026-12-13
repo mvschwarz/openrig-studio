@@ -262,6 +262,11 @@ test("the sign-in routes are served on the Studio's name before any pass is aske
         r.writeHead(303, {});
         r.end();
       },
+      leave: (q, r) => {
+        hits.push("leave");
+        r.writeHead(303, { "set-cookie": "__Host-orc_door=; Path=/; Secure; HttpOnly; Max-Age=0" });
+        r.end();
+      },
     },
   });
   const front = http.createServer(door.handler);
@@ -269,12 +274,15 @@ test("the sign-in routes are served on the Studio's name before any pass is aske
   t.after(() => front.close());
   assert.equal((await get(fp, "me.example", "/.openrig/signin/start?next=%2F")).status, 302);
   assert.equal((await get(fp, "me.example", "/.openrig/signin/callback?code=x")).status, 303);
+  const left = await get(fp, "me.example", "/.openrig/signin/leave?back=issuer");
+  assert.equal(left.status, 303);
+  assert.match(left.headers["set-cookie"][0], /^__Host-orc_door=;/);
   assert.equal(
     (await get(fp, "me-d.example", "/.openrig/signin/start")).status,
     401,
     "not on the daemon's name",
   );
-  assert.deepEqual(hits, ["start", "callback"]);
+  assert.deepEqual(hits, ["start", "callback", "leave"]);
 });
 
 test("one name, two ports: the Studio on 443 and the daemon on :8443; or one local listener per upstream, whatever Host says", async (t) => {

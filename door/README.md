@@ -31,6 +31,11 @@ writing an issuer.
 - **Off is closed.** `openrig-door off` stops the door and closes its HTTPS entrances. The daemon stays on loopback, so
   turning the door off never opens remote access.
 
+For browser sign-out, an issuer can send the browser to `/.openrig/signin/leave?back=<issuer URL>` on the Studio's
+name. This clears that door's pass and pending sign-in cookies in this browser, then redirects to `back`. The return
+must be an absolute URL on the configured issuer's origin. This local leave makes no issuer request and does not end
+sessions on other browsers or devices.
+
 ## What it needs
 
 - Node 22 or later, and OpenRig. With `--studio`, OpenRig's managed Studio too: setup turns it on and points it at the
