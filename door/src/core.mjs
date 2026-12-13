@@ -28,8 +28,8 @@ export function coreStudioUpstream({
     const url = typeof j?.studio?.url === "string" ? j.studio.url : "";
     if (!LOOPBACK_HTTP.test(url) || j.studio.state !== "ready")
       throw new Error("Core has no ready Studio");
-    // Only a Studio Core composed for this door (it checks every pass itself), on Apps that take who someone is from the pass. Anything
-    // else (the door's settings file removed, older Apps) takes a loopback request as the owner's, and behind a door every request is one.
+    // Only a Studio Core composed for this door checks each pass itself. Otherwise a caller can bypass the door over loopback,
+    // and older Apps also lose the admitted identity used for attribution.
     if (j.studio.mode !== "door")
       throw new UnsafeStudio(
         "Core's Studio isn't set up for sign-in (studio.environment_file): run openrig-door setup",

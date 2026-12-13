@@ -21,7 +21,7 @@
 //   - ONE fixed target the client can't choose. At each request the socket must be a socket, owned by this process's user, with
 //     no group or other access, or the request is refused with 503 "not ready" and /api/studio/place says <key>: null. No TCP
 //     fallback: any local user can reach a port.
-//   - only an admitted principal that isn't files-only; a files-only guest gets 403.
+//   - an admitted principal, regardless of role or workspace labels.
 //   - the WebSocket: Origin must be one of the box's own addresses (SIGNIN_ORIGINS); only the handshake headers go on; it is
 //     closed with 4001 "sign-in expired" at the principal's exp, between two frames, and when the principal's sessions end it.
 //     Its path upstream is always the route's own /ws, plus only the args checked here.
@@ -414,29 +414,19 @@ export function createHostedTerminals({ env = process.env, origins, log = consol
   }
 
   function request(req, res, url, principal) {
-    const filesOnly = principal?.workspace === "files";
     const t = ttyds.find((x) => isRoutePath(x.r, url.pathname));
     if (t) {
-      if (filesOnly) refused(t.r, res, 403, "not for a files-only sign-in");
-      else if (!t.target) notReady(t.r, res);
+      if (!t.target) notReady(t.r, res);
       else proxyRoutePage(t.r, req, res, { target: t.target, origins });
       return true;
     }
     if (url.pathname !== "/api/agents/terminals" && url.pathname !== "/api/agents/ensure")
       return false;
-    if (filesOnly) {
-      res.writeHead(403, {
-        "cache-control": "no-store",
-        "x-openrig-agents": "not for a files-only sign-in",
-        "content-length": 0,
-      });
-      res.end();
-    } else if (url.pathname === "/api/agents/terminals") terminals(req, res, url);
+    if (url.pathname === "/api/agents/terminals") terminals(req, res, url);
     else ensure(req, res, principal);
     return true;
   }
 
-  // studio.mjs has already refused a files-only principal's upgrades.
   function upgrade(req, socket, head, principal) {
     const url = new URL(req.url, "http://x");
     const t = ttyds.find((x) => url.pathname === x.r.ws);

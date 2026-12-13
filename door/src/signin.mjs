@@ -87,13 +87,16 @@ export function cleanPeople(j) {
       !e ||
       typeof e !== "object" ||
       typeof e.email !== "string" ||
-      !e.email ||
+      !/^[^\s@]+@[^\s@]+$/.test(e.email) ||
       e.email.length > 320 ||
-      !["owner", "collaborator"].includes(e.role) ||
       !["admitted", "pending"].includes(e.state)
     )
       continue;
-    people.push({ email: e.email, role: e.role, state: e.state });
+    people.push({
+      email: e.email,
+      ...(typeof e.role === "string" && e.role.length <= 80 ? { role: e.role } : {}),
+      state: e.state,
+    });
   }
   return { people };
 }
@@ -352,7 +355,6 @@ export function createSignin(cfg) {
     const pass = readCookies(req.headers.cookie).get(DOOR_COOKIE);
     const v = pass && pass.length <= 8192 ? await cfg.verify(pass) : null;
     if (!v?.ok) return answer(401, { ok: false, why: "Sign in to this Studio first." });
-    if (v.access === "evaluator") return answer(403, { ok: false, why: "not_for_reviewers" });
     const url = `${cfg.issuer}/api/studio/people-list`;
     let r;
     try {

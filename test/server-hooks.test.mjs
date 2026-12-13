@@ -514,7 +514,8 @@ test("hooks: admission decides, headers it writes reach providers, shell and pla
     (await get(s.port, "/api/studio/place", { ...ada, "x-test-files": "1" })).body,
   );
   assert.equal(files.workspace, "files");
-  assert.equal(files.terminal, null);
+  assert.equal(files.terminal, place.terminal);
+  assert.deepEqual(files.terminals, place.terminals);
   assert.equal(files.label, null, "a hook's null label is answered as null");
   const shell = await get(s.port, "/", ada);
   assert.equal(shell.status, 200);

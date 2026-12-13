@@ -687,7 +687,7 @@ if (desktop.describe) console.log(`  ${desktop.describe}`);
 const boxOrigins = originsFrom(process.env);
 // The browser terminals. A loopback-only Studio serves /terminal/ and /team/ itself (tools/terminal.mjs). Behind an admission
 // hook the same sockets, plus the agents view and its API, go through tools/hosted-terminals.mjs instead: Origin from
-// SIGNIN_ORIGINS, closed at the principal's exp and when its sessions end, never for a files-only guest.
+// SIGNIN_ORIGINS, closed at the principal's exp and when its sessions end, regardless of role or workspace labels.
 // A fresh local Studio works for its owner on first boot: when ttyd is installed and no shell socket is configured, the
 // Studio starts its own shell listener (tools/start-terminal.mjs, supervised below) on a socket in a private folder it owns.
 // A configured STUDIO_TERMINAL_SOCKET always wins, and a Studio behind server hooks never does this (its box starts its own).
@@ -1165,12 +1165,11 @@ function route(req, res, url, principal) {
       return res.end();
     }
     const state = terminals.place();
-    const filesOnly = principal?.workspace === "files";
     // A hook may add the environment's name and account page; it never changes who the person is.
     const extra = (hooks.place && principal ? hooks.place(principal) : null) ?? {};
     // The Desktop only while it answers: a socket that's private and ours, or a TCP port something accepts on now
     // (tools/desktop.mjs, desktopAnswering: one bounded connect, its answer kept briefly).
-    const wantDesktop = Boolean(principal && !filesOnly && desktop.target);
+    const wantDesktop = Boolean(principal && desktop.target);
     return (wantDesktop ? desktopAnswering(desktop.target) : Promise.resolve(false)).then(
       (desktopOn) => {
         const body = JSON.stringify({
@@ -1185,13 +1184,13 @@ function route(req, res, url, principal) {
               : config.name || "This Studio",
           account: typeof extra.account === "string" ? extra.account : null,
           desktop: desktopOn ? DESKTOP_PATH : null,
-          terminal: filesOnly ? null : state.terminal.path,
-          team: filesOnly ? null : state.team.path,
+          terminal: state.terminal.path,
+          team: state.team.path,
           agents: {
-            watch: filesOnly ? null : (state.agentsWatch?.path ?? null),
-            type: filesOnly ? null : (state.agentsType?.path ?? null),
+            watch: state.agentsWatch?.path ?? null,
+            type: state.agentsType?.path ?? null,
           },
-          terminals: filesOnly ? null : state,
+          terminals: state,
         });
         res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
         res.end(req.method === "HEAD" ? undefined : body);
@@ -1322,7 +1321,6 @@ studioServer.on("upgrade", (req, socket, head) => {
     .catch(() => refuseUpgrade(socket, "503 Service Unavailable"));
 });
 function upgradeRoute(req, socket, head, principal) {
-  if (principal?.workspace === "files") return refuseUpgrade(socket);
   const url = parseUrl(req);
   if (!url) return refuseUpgrade(socket, "400 Bad Request");
   // A refused desktop upgrade leaves one value-free line: the time and the tunnel's own fixed reason, never a token or an

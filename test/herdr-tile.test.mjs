@@ -459,11 +459,8 @@ test("with a task view only the daemon's verified viewer is shown; unconfirmed, 
   assert.deepEqual(daemon.opened(), []);
 });
 
-test("a verified viewer whose access mode isn't the boolean false is watch-only: Type and Take over refused before Herdr", async (t) => {
-  for (const [why, viewer] of [
-    ["no readOnly", { terminalId: T1 }],
-    ["readOnly 'false' as a string", { terminalId: T1, readOnly: "false" }],
-  ]) {
+test("an explicitly read-only viewer refuses Type and Take over before Herdr", async (t) => {
+  for (const [why, viewer] of [["readOnly true", { terminalId: T1, readOnly: true }]]) {
     const daemon = await fakeDaemon(t, { preview: PREVIEW(viewer) }),
       h = fakeHerdr(t, { panes: VIEW_PANES });
     const env = { STUDIO_HERDR_BIN: h.bin, STUDIO_AGENTS_DAEMON: daemon.url };
@@ -487,6 +484,16 @@ test("a verified viewer whose access mode isn't the boolean false is watch-only:
       `OBSERVED ${T1}\r\n`,
       why,
     );
+  }
+});
+
+test("a verified viewer with no readOnly flag is writable through Type and Take over", async (t) => {
+  const daemon = await fakeDaemon(t, { preview: PREVIEW({ terminalId: T1 }) }),
+    h = fakeHerdr(t, { panes: VIEW_PANES });
+  const env = { STUDIO_HERDR_BIN: h.bin, STUDIO_AGENTS_DAEMON: daemon.url };
+  for (const mode of ["type", "takeover"]) {
+    const expected = `ATTACHED ${T1}${mode === "takeover" ? " --takeover" : ""}\r\n`;
+    assert.equal(await run(["type", VIEW, T1, mode], env, expected), expected);
   }
 });
 

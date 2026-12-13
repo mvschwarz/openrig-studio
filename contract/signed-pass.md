@@ -48,17 +48,19 @@ An ES256 JWS. Its JOSE header has `typ: "openrig-studio+jwt"`, `alg: "ES256"` an
 | `aud` | One of this Studio's client ids, a string |
 | `sub` | `[A-Za-z0-9_-]{1,128}` |
 | `email` | A verified e-mail; compared lower-cased |
-| `access` | `owner`, `collaborator` or `evaluator` |
-| `workspace` | `full` or `files` (read-only Files) |
+| `access` | Optional string label for attribution; not a permission |
+| `workspace` | Optional string label; every admitted identity gets the same facilities |
 | `epoch` | `[A-Za-z0-9_-]{22}`: the person's current session; it moves when their access changes |
 | `iat`, `exp` | `exp` in the future with no grace; `iat` at most 60 s ahead; `exp - iat` at most 8 hours |
 | `jti` | Present |
+
+Missing or non-string `access` and `workspace` labels are returned as `null`. Legacy `files` and `full` labels have the same access.
 
 A door in front of the Studio hands the pass on in one request header, `x-openrig-signin`; the Studio reads only that header
 (`passFrom`) and verifies the pass itself. `createPassVerifier(...)` answers
 `{ ok: true, via: "pass", aud, sub, email, access, workspace, session, exp }`, or `{ ok: false, reason }`. The reason is one of:
 `no token`, `not a pass`, `algorithm`, `keys unavailable`, `unknown key`, `signature`, `unverifiable`, `issuer`, `audience`,
-`expired` (with `pastExp`), `not yet valid`, `lifetime`, `workspace access missing`, `workspace authorization missing`, and
+`expired` (with `pastExp`), `not yet valid`, `lifetime`, and
 `session unavailable` with `badClaim: true` for a malformed epoch. It never throws for a bad token, and never echoes the token.
 
 Keys: fetched from `jwksUrl` only, refetched for an unknown `kid` at most every 30 s and in the background once 10 minutes old; a

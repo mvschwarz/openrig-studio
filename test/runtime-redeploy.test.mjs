@@ -63,7 +63,9 @@ function instance(surfaces = ONE) {
 function writeManifest(manifestPath, surfaces) {
   const doc = JSON.parse(fs.readFileSync(manifestPath, "utf8").trim() || "{}");
   doc.surfaces = surfaces;
-  fs.writeFileSync(manifestPath, JSON.stringify(doc, null, 2));
+  // Publish an ordinary edit atomically; a transient truncated file would exercise malformed JSON recovery instead.
+  fs.writeFileSync(manifestPath + ".next", JSON.stringify(doc, null, 2));
+  fs.renameSync(manifestPath + ".next", manifestPath);
 }
 
 async function start(dir) {
@@ -139,7 +141,7 @@ test("A-G: manifest survives delete -> recreate with no process restart", async 
   assert.equal(m.recoveries, 0, "a process that started healthy must report 0 recoveries");
   assert.equal(m.lastRecoveryAt, null);
 
-  // B — modify in place. Still not a recovery: it never broke.
+  // B — an ordinary atomic edit. Still not a recovery: it never broke.
   writeManifest(manifestPath, TWO);
   m = await srv.until((x) => x.surfaces === 2);
   assert.equal(m.surfaces, 2, "in-place edit was not picked up");

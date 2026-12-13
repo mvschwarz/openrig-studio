@@ -60,11 +60,9 @@ to the door:
 - `aud` is this machine's client id: a pass made for another machine is refused.
 - `sub` and `email` name the person. `epoch` is their current session: when the issuer moves it (their access changed), live
   connections close and the person signs in again.
-- `access` is the role the issuer gave them on this machine. `owner` registered the machine and admits people; `collaborator`
-  is someone the owner admitted, who works on the machine alongside them (some actions, like admitting people, stay the
-  owner's); `evaluator` is a reviewer, who can't read the list of
-  people. The door enforces these roles but never chooses them: who gets which role is the issuer's decision.
-- `workspace` is `full`, or `files` for read-only Files.
+- `access` and `workspace` are optional labels from the issuer, retained for attribution. They do not limit what an admitted
+  person can see or do: every admitted identity can use the same Studio facilities, including terminals and the Desktop.
+  The door verifies admission; it does not enforce roles or a files-only tier.
 - `exp` ends the pass: a live connection closes when the pass it was opened with expires (a terminal with 4001), and the
   client opens it again with its renewed pass.
 
@@ -75,7 +73,7 @@ to the door:
 | Say setup finished | `POST /oidc/self-hosted/ready`, proving the key | nothing more | 204 |
 | End this machine's registration | `POST /oidc/self-hosted/retire`, proving the key (its own audience) | nothing more | 204; 410 `not_registered` when the issuer no longer has it (a 401 leaves the machine's key and registration as they are) |
 | Browser sign-in | `GET /oidc/authorize` (code flow, PKCE S256, `scope=openid email`), then `POST /oidc/token` with `grant_type=authorization_code` and `code_verifier`, proving the key | the code | `studio_token`: the pass, kept in a host-only cookie |
-| Who can open this machine | `POST /api/studio/people-list`, proving the key, with the viewer's `pass` | the pass | `{ people: [{ email, role: "owner" \| "collaborator", state: "admitted" \| "pending" }] }`; 403 when the pass no longer reads |
+| Who can open this machine | `POST /api/studio/people-list`, proving the key, with the viewer's `pass` | the pass | `{ people: [{ email, role?: string, state: "admitted" \| "pending" }] }`; 403 when the pass no longer reads |
 | Sign out | `POST /api/studio/signout`, proving the key, with the viewer's `pass` | the pass | 204 when the person's sessions ended |
 | Sign in a CLI or another machine | `POST /oidc/device` with `purpose=login`, the door's `client_id` and the device's `jwk`, then `POST /oidc/token` with the device code, proving the device's key | | `studio_token` and `refresh_token` |
 | Renew | `POST /oidc/token`, `grant_type=refresh_token`, proving the device's key | `refresh_token` | a new `studio_token` and `refresh_token`; 400 `invalid_grant` means signed out |

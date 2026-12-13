@@ -230,6 +230,9 @@ test("people list: the machine signs the exact audience; the verified viewer's p
       people: [
         { email: "owner@example.com", role: "owner", state: "admitted", secret: "discard" },
         { email: "colleague@example.com", role: "collaborator", state: "pending" },
+        { email: "reviewer@example.com", role: "evaluator", state: "admitted" },
+        { email: "another@example.com", role: "another label", state: "admitted" },
+        { email: "unlabelled@example.com", state: "admitted" },
         { email: "x", role: "evaluator", state: "admitted" },
       ],
     }),
@@ -243,6 +246,9 @@ test("people list: the machine signs the exact audience; the verified viewer's p
     people: [
       { email: "owner@example.com", role: "owner", state: "admitted" },
       { email: "colleague@example.com", role: "collaborator", state: "pending" },
+      { email: "reviewer@example.com", role: "evaluator", state: "admitted" },
+      { email: "another@example.com", role: "another label", state: "admitted" },
+      { email: "unlabelled@example.com", state: "admitted" },
     ],
   });
   assert.equal(calls.length, 1);
@@ -264,7 +270,19 @@ test("people list: the machine signs the exact audience; the verified viewer's p
     ),
   );
 });
-test("people list: invalid viewers, reviewers, cross-site reads and writes never ask Cloud", async () => {
+test("people list: every admitted viewer can read it regardless of role label", async () => {
+  for (const access of ["owner", "collaborator", "evaluator", "another label", undefined]) {
+    const { s, calls } = signin({
+      verify: async () => ({ ok: true, access }),
+      token: Response.json({ people: [] }),
+    });
+    const r = res();
+    await s.peopleList(peopleRequest(), r);
+    assert.equal(r.status, 200, String(access));
+    assert.equal(calls.length, 1);
+  }
+});
+test("people list: invalid viewers, cross-site reads and writes never ask Cloud", async () => {
   for (const [request, verify, status, why] of [
     [
       peopleRequest({ cookie: "" }),
@@ -273,7 +291,6 @@ test("people list: invalid viewers, reviewers, cross-site reads and writes never
       "Sign in to this Studio first.",
     ],
     [peopleRequest(), async () => ({ ok: false }), 401, "Sign in to this Studio first."],
-    [peopleRequest(), async () => ({ ok: true, access: "evaluator" }), 403, "not_for_reviewers"],
     [
       peopleRequest({ "sec-fetch-site": "cross-site" }),
       async () => ({ ok: true }),

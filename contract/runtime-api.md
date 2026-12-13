@@ -264,7 +264,7 @@ does not exist in the reference runtime — `GET /api/contract` reports
 
 Listed so you are warned at the point of temptation. None of these are
 contract, none are present in the reference runtime's public surface, and
-each becomes contract only through its own future security/ownership gate:
+each becomes contract only through its own future contract version:
 
 - files mutation (write / goto / roots overlays)
 - shell sidebar-arrangement persistence

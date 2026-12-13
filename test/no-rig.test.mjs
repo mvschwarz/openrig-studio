@@ -20,6 +20,8 @@ function fixture(t) {
   fs.mkdirSync(studio);
   fs.mkdirSync(bin);
   fs.symlinkSync(process.execPath, path.join(bin, "node"));
+  // This fixture measures the no-terminal case even on hosts with ttyd installed.
+  fs.writeFileSync(path.join(bin, "ttyd"), "#!/bin/sh\nexit 127\n", { mode: 0o700 });
   fs.writeFileSync(path.join(bin, "rig"), `#!/bin/sh\necho "$*" >> "${calls}"\nexit 1\n`, {
     mode: 0o700,
   });

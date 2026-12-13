@@ -31,7 +31,10 @@ function fixture(t, { ttyd = true } = {}) {
   fs.mkdirSync(bin);
   fs.mkdirSync(studio);
   fs.symlinkSync(process.execPath, path.join(bin, "node"));
-  if (ttyd) fs.writeFileSync(path.join(bin, "ttyd"), FAKE_TTYD, { mode: 0o700 });
+  // Keep the unavailable case independent of a system ttyd on the test machine.
+  fs.writeFileSync(path.join(bin, "ttyd"), ttyd ? FAKE_TTYD : "#!/bin/sh\nexit 127\n", {
+    mode: 0o700,
+  });
   fs.writeFileSync(path.join(studio, "surfaces.json"), JSON.stringify({ chatSeats: [] }));
   const kids = [];
   t.after(async () => {

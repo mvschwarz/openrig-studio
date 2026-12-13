@@ -3,7 +3,7 @@
 // that record what reached them.
 //
 // The test hook admits a request that carries x-test-person, as ada@example.com: x-test-exp (the sign-in's expiry, seconds;
-// "none" leaves it out), x-test-files (a files-only guest) and x-test-session (a session epoch registered with the hook's own
+// "none" leaves it out), x-test-files (a legacy Files label guest) and x-test-session (a session epoch registered with the hook's own
 // `sessions`). Its own path /__test/end?session=<epoch> ends that session.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -498,7 +498,7 @@ test("off without hooks: the local terminal still serves /terminal/; no agents v
   assert.equal(watch.length, 0, "nothing reached the agents ttyd");
 });
 
-test("on with a hook: the box's terminal page and WebSocket, their checks, files-only, expiry, session end and readiness", async (t) => {
+test("on with a hook: the box's terminal page and WebSocket, their checks, legacy Files label, expiry, session end and readiness", async (t) => {
   const d = scratch(t, "on-"),
     sock = path.join(d, "t.sock"),
     teamSock = path.join(d, "team.sock");
@@ -541,7 +541,7 @@ test("on with a hook: the box's terminal page and WebSocket, their checks, files
   assert.equal(bare.headers.location, "/terminal/");
   assert.equal((await s.get("/team/")).status, 200);
 
-  // The page: no admission, a foreign Origin, a cross-site fetch, a write, a files-only guest: refused before ttyd.
+  // The page: no admission, a foreign Origin, a cross-site fetch, a write: refused before ttyd.
   const before = tty.length;
   assert.equal((await s.get("/terminal/", {})).status, 401, "the hook's own refusal");
   for (const [why, headers] of [
@@ -553,17 +553,18 @@ test("on with a hook: the box's terminal page and WebSocket, their checks, files
     assert.equal(x.headers["x-openrig-terminal"], "not this box's Studio", why);
   }
   assert.equal((await s.get("/terminal/", ADA, "POST")).status, 405);
-  const files = await s.get("/terminal/", FILES);
-  assert.equal(files.status, 403);
-  assert.equal(files.headers["x-openrig-terminal"], "not for a files-only sign-in");
-  assert.equal((await s.get("/team/", FILES)).status, 403);
   assert.equal(tty.length, before, "ttyd saw no refused request");
+  assert.equal((await s.get("/terminal/", FILES)).status, 200);
+  assert.equal((await s.get("/team/", FILES)).status, 200);
   assert.equal(
     (await s.get("/terminal/", { ...ADA, origin: ORIGIN, "sec-fetch-site": "same-origin" })).status,
     200,
   );
   const fp = await s.place(FILES);
-  assert.deepEqual([fp.terminal, fp.team, fp.agents.watch, fp.terminals], [null, null, null, null]);
+  assert.deepEqual(
+    [fp.terminal, fp.team, fp.agents.watch, fp.terminals],
+    [place.terminal, place.team, place.agents.watch, place.terminals],
+  );
 
   // The WebSocket: the fixed path, only the handshake; the audit says who and when, never what.
   const u = await upgrade(s.port, "/terminal/ws?host=10.0.0.1", {
@@ -582,13 +583,12 @@ test("on with a hook: the box's terminal page and WebSocket, their checks, files
   assert.match(s.log(), /terminal: closed for ada@example\.com at \S+ \(closed by the browser\)/);
   assert.doesNotMatch(s.log(), new RegExp(SECRET), "nothing typed reaches the log");
 
-  // The WebSocket's refusals: a foreign or missing Origin, no admission, a files-only guest, no expiry.
+  // The WebSocket's refusals: a foreign or missing Origin, no admission, no expiry.
   const wsBefore = tty.filter((x) => x.ws).length;
   for (const [why, o, status] of [
     ["a foreign Origin", { origin: "https://evil.example" }, 403],
     ["no Origin", { origin: null }, 403],
     ["no admission", { extra: {} }, 401],
-    ["files-only", { extra: FILES }, 403],
     ["no expiry", { extra: { ...ADA, "x-test-exp": "none" } }, 403],
     ["team, a foreign Origin", { origin: "https://evil.example", path: "/team/ws" }, 403],
   ]) {
@@ -597,6 +597,13 @@ test("on with a hook: the box's terminal page and WebSocket, their checks, files
   }
   assert.equal(tty.filter((x) => x.ws).length, wsBefore, "ttyd saw no refused upgrade");
   assert.equal(team.filter((x) => x.ws).length, 0);
+
+  // Labels do not change terminal admission, for either pages or input sockets.
+  const legacy = await upgrade(s.port, "/terminal/ws", { extra: FILES });
+  assert.match(legacy.status, /^HTTP\/1\.1 101 /);
+  assert.ok(await legacy.echo("admitted input"));
+  legacy.socket.destroy();
+  await legacy.closed;
 
   // At exp: a close frame 4001 "sign-in expired", and the audit says so.
   const exp = await upgrade(s.port, "/terminal/ws", {
@@ -770,7 +777,11 @@ test("the agents routes pass on exactly their args, only as arg=, to their own s
     ambiguous: [],
   });
   assert.equal((await s.get("/api/agents/terminals", {})).status, 401, "behind admission");
-  assert.equal((await s.get("/api/agents/terminals", FILES)).status, 403, "not for files-only");
+  assert.equal(
+    (await s.get("/api/agents/terminals", FILES)).status,
+    200,
+    "labels do not narrow admission",
+  );
   assert.equal((await s.get("/api/agents/terminals", ADA, "POST")).status, 405);
   // Two panes with one label: neither listed, the label named.
   h.mode("dup");
@@ -840,7 +851,7 @@ test("task views from the box's daemon: the list, its refusals, and the person's
   );
   const list = () => s.get(`/api/agents/terminals?view=${encodeURIComponent(VIEW)}`);
 
-  // The list: the daemon's members; a terminal ONLY for a verified viewer; readOnly unless the daemon says false.
+  // The list: the daemon's members; a terminal ONLY for a verified viewer; writable unless the daemon explicitly describes a read-only viewer.
   const r = await list();
   assert.equal(r.status, 200);
   const j = r.json();
@@ -884,7 +895,7 @@ test("task views from the box's daemon: the list, its refusals, and the person's
       availability: "available",
       viewerStatus: "verified",
       terminal_id: T3,
-      readOnly: true,
+      readOnly: false,
     },
   ]);
   const prev = daemon.calls.find((c) => c.path === "/api/terminal/preview");
@@ -932,11 +943,12 @@ test("task views from the box's daemon: the list, its refusals, and the person's
     assert.equal(b.status, 400, q);
     assert.equal(b.headers["x-openrig-agents"], "not a task view", q);
   }
+  assert.deepEqual(daemon.calls, [], "no refused list reached the daemon");
   assert.equal(
     (await s.get(`/api/agents/terminals?view=${encodeURIComponent(VIEW)}`, FILES)).status,
-    403,
+    200,
   );
-  assert.deepEqual(daemon.calls, [], "no refused list reached the daemon");
+  daemon.reset();
 
   // Ensure: from this box's page only, in the exact shape, JSON, small.
   const good = { view: VIEW, member: { hostId: "h1", nodeId: "n2" }, expectedPlan: PLAN };
@@ -959,7 +971,6 @@ test("task views from the box's daemon: the list, its refusals, and the person's
       .status,
     403,
   );
-  assert.equal((await s.post("/api/agents/ensure", good, { ...H, ...FILES })).status, 403);
   assert.equal(
     (await s.post("/api/agents/ensure", good, { ...H, "content-type": "text/plain" })).status,
     415,
@@ -994,6 +1005,7 @@ test("task views from the box's daemon: the list, its refusals, and the person's
   });
   assert.equal(ok.status, 200);
   assert.deepEqual(ok.json(), { ok: true, viewer: { terminalId: T2 }, created: true });
+  assert.equal((await s.post("/api/agents/ensure", good, { ...H, ...FILES })).status, 200);
   const sent = daemon.calls.find((c) => c.path === "/api/terminal/viewer/ensure");
   assert.deepEqual(JSON.parse(sent.body), { ...good, provider: "herdr" });
   assert.equal(
