@@ -68,6 +68,11 @@ test("a Core that names its loopback child as upstream is followed, and url (the
   // A non-loopback upstream is refused too, even when url is loopback.
   studio = { state: "ready", url: "http://127.0.0.1:22025", upstream: "http://10.0.0.5:22025", ...SAFE }; r.forget();
   await assert.rejects(r(), /Core has no ready Studio/);
+  // With upstream named, a Studio not set up for the door, or on Apps before the floor, is still refused.
+  studio = { state: "ready", url: "https://room.example.ts.net", upstream: "http://127.0.0.1:22025", mode: "local", apps: { version: "0.2.110" } }; r.forget();
+  await assert.rejects(r(), (e) => e.constructor.name === "UnsafeStudio");
+  studio = { state: "ready", url: "https://room.example.ts.net", upstream: "http://127.0.0.1:22025", mode: "door", apps: { version: "0.2.100" } }; r.forget();
+  await assert.rejects(r(), (e) => e.constructor.name === "UnsafeStudio");
 });
 
 test("through the door: the Studio's port comes from Core; while it starts, a page waits (503) rather than failing", async (t) => {
