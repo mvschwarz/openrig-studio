@@ -361,16 +361,16 @@ export function createSignin(cfg) {
     const jar = readCookies(req.headers?.cookie),
       passValue = jar.get(DOOR_COOKIE);
     // fresh: an unknown key is looked up now, past the refetch throttle (the token above already verified, so no outside page can make
-    // the door fetch). Kept, not cleared, whenever the answer isn't definitive: keys unavailable, a key no fresh lookup answered for,
-    // a time-dependent refusal (this Studio's clock may have stepped back) or the verifier's own failure.
+    // the door fetch), so a pass on a just-rotated key is judged like any other. A pass on a key still unknown after that is KEPT, never
+    // cleared: a key-set answer can be a cached copy from before the issuer swapped its key, so it can't prove the key isn't the
+    // issuer's. Also kept: keys unavailable, a time-dependent refusal (this Studio's clock may have stepped back) and the verifier's own
+    // failure. A pass the door can't verify opens nothing, so keeping it costs nothing.
     const pass =
       passValue && passValue.length <= 8192 ? await cfg.verify(passValue, { fresh: true }) : null;
     if (
       pass &&
       !pass.ok &&
-      (pass.reason === "keys unavailable" ||
-        pass.transient ||
-        (pass.reason === "unknown key" && !pass.checked))
+      (pass.reason === "keys unavailable" || pass.transient || pass.reason === "unknown key")
     )
       return unchecked();
     // A live pass the window isn't signing out (another subject's, or one issued after the token: a later sign-in) is kept, and the

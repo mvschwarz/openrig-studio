@@ -707,7 +707,8 @@ test("inside the refetch throttle, a pass on a key the cache hasn't seen is look
   assert.equal(r.status, 303);
   assert.equal(r.headers["set-cookie"], undefined, "the newer pass is kept");
   assert.equal(new URL(r.headers.location).searchParams.get("left"), "kept");
-  // A key a fresh lookup answers without is an authoritative negative: that pass is unusable, and is cleared.
+  // A key still unknown after the fresh lookup is KEPT (503, no return): a key-set answer can be a cached copy from before the
+  // issuer swapped its key, so it can't prove the key isn't the issuer's.
   const ghost = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
   const unknown = jwt(
     "openrig-studio+jwt",
@@ -726,8 +727,9 @@ test("inside the refetch throttle, a pass on a key the cache hasn't seen is look
   );
   const g = res();
   await s.leave(leaveReq({ back: issuerLeaveBack, lt: lt() }, "__Host-orc_door=" + unknown), g);
-  assert.equal(g.status, 303);
-  assert.equal(g.headers["set-cookie"].length, 1, "cleared after a lookup that answered");
+  assert.equal(g.status, 503);
+  assert.equal(g.headers["set-cookie"], undefined, "kept: an unknown key never clears a pass");
+  assert.equal(g.headers.location, undefined);
 });
 test("a pass this Studio's clock calls not yet valid, or a verifier failure, is kept: 503, no return", async () => {
   // The door's clock stepped back after it accepted a fresh pass: the pass now reads as issued in the future.
