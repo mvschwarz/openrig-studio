@@ -1550,6 +1550,110 @@ test("fresh: an unknown kid is looked up past the throttle; checked only when th
   ])
     assert.notEqual((await verify(bad)).reason, "verifier error");
 });
+test("a crypto failure inside verify is the verifier's own (transient), never a definite bad signature; a wrong-length signature is the token's", async (t) => {
+  const k1 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const jwk = { ...k1.publicKey.export({ format: "jwk" }), kid: "a", use: "sig" };
+  const verify = createPassVerifier({
+    issuer: "https://issuer.example",
+    aud: CLIENT,
+    jwksUrl: "https://issuer.example/oidc/jwks",
+    fetchImpl: async () => ({
+      ok: true,
+      headers: { get: () => null },
+      json: async () => ({ keys: [jwk] }),
+    }),
+  });
+  const at = Math.floor(Date.now() / 1000);
+  const body =
+    enc({ alg: "ES256", typ: "openrig-studio+jwt", kid: "a" }) +
+    "." +
+    enc({
+      iss: "https://issuer.example",
+      aud: CLIENT,
+      sub: OWNER,
+      email: "o@example.invalid",
+      epoch: EPOCH_A,
+      jti: "j",
+      iat: at,
+      exp: at + 3600,
+    });
+  const sig = crypto.sign("sha256", Buffer.from(body), {
+    key: k1.privateKey,
+    dsaEncoding: "ieee-p1363",
+  });
+  const good = body + "." + sig.toString("base64url");
+  assert.equal((await verify(good)).ok, true);
+  for (const n of [1, 63, 65, 512])
+    assert.deepEqual(
+      await verify(body + "." + Buffer.alloc(n, 7).toString("base64url")),
+      { ok: false, reason: "signature" },
+      `length ${n}`,
+    );
+  assert.deepEqual(
+    await verify(body + "." + Buffer.alloc(64, 7).toString("base64url")),
+    { ok: false, reason: "signature" },
+    "64 wrong bytes",
+  );
+  // Fault injection at the boundary: the platform's verify throws. That's the verifier failing, not the token.
+  t.mock.method(crypto, "verify", () => {
+    throw new Error("injected crypto failure");
+  });
+  assert.deepEqual(await verify(good), { ok: false, reason: "verifier error", transient: true });
+});
+
+test("fresh after a deferred flight: an older in-flight answer without the kid is followed by a new fetch that has it", async () => {
+  const k1 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }),
+    k2 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const jwk = (k, kid) => ({ ...k.publicKey.export({ format: "jwk" }), kid, use: "sig" });
+  let clock = Date.now(),
+    calls = 0,
+    release;
+  const gate = new Promise((r) => (release = r));
+  const verify = createPassVerifier({
+    issuer: "https://issuer.example",
+    aud: CLIENT,
+    jwksUrl: "https://issuer.example/oidc/jwks",
+    now: () => clock,
+    fetchImpl: async () => {
+      calls++;
+      // The first fetch started before the issuer published "b", and answers late without it; the next one has it.
+      const keys = calls === 1 ? [jwk(k1, "a")] : [jwk(k1, "a"), jwk(k2, "b")];
+      if (calls === 1) await gate;
+      return { ok: true, headers: { get: () => null }, json: async () => ({ keys }) };
+    },
+  });
+  const at = Math.floor(clock / 1000);
+  const pass = (k, kid) => {
+    const b =
+      enc({ alg: "ES256", typ: "openrig-studio+jwt", kid }) +
+      "." +
+      enc({
+        iss: "https://issuer.example",
+        aud: CLIENT,
+        sub: OWNER,
+        email: "o@example.invalid",
+        epoch: EPOCH_A,
+        jti: "j",
+        iat: at,
+        exp: at + 3600,
+      });
+    return (
+      b +
+      "." +
+      crypto
+        .sign("sha256", Buffer.from(b), { key: k.privateKey, dsaEncoding: "ieee-p1363" })
+        .toString("base64url")
+    );
+  };
+  const cold = verify(pass(k1, "a")); // starts the (deferred) first fetch
+  await Promise.resolve();
+  const fresh = verify(pass(k2, "b"), { fresh: true }); // joins it, then asks again
+  release();
+  assert.equal((await cold).ok, true);
+  assert.equal((await fresh).ok, true, "the second fetch, made for this check, had the key");
+  assert.equal(calls, 2);
+});
+
 test("ims must agree with iat to the second, on passes and leave tokens", async (t) => {
   const iss = await issuer(t),
     verify = verifierFor(iss);
