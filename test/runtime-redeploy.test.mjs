@@ -472,9 +472,9 @@ test("unknown fields still warn rather than error (forward-compat preserved)", a
   assert.match(m.warnings[0], /unknown field/);
 });
 
-// ------------------------------------------------------- contract v0.1
+// ------------------------------------------------------- contract v1.0
 
-test("contract v0.1 is unchanged: same version, same existing fields, additive only", async (t) => {
+test("contract v1.0 reports the stable signed-pass change and keeps the existing runtime fields", async (t) => {
   const { dir } = instance(ONE);
   const srv = await start(dir);
   t.after(() => srv.stop());
@@ -482,7 +482,11 @@ test("contract v0.1 is unchanged: same version, same existing fields, additive o
   const r = await fetch(`http://127.0.0.1:${srv.port}/api/contract`, { cache: "no-store" });
   const body = await r.json();
 
-  assert.equal(body.contractVersion, "0.1", "adding fields must not move the contract version");
+  assert.equal(
+    body.contractVersion,
+    "1.0",
+    "stable signed-pass shape and error changes move the major contract version",
+  );
   // CAPABILITIES MAY GAIN, NEVER LOSE. This asserted exact equality, which was
   // true when written and wrong as a rule: `capabilities` is the feature-detection
   // list, so it MUST grow when a namespace ships or it can never advertise

@@ -1,6 +1,6 @@
 # The runtime API — HTTP verbs, shapes, failure semantics
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 Base: the runtime's own origin (default `http://127.0.0.1:8890`). All routes
 are GET unless noted. Start every integration by reading `GET /api/contract`
@@ -146,12 +146,12 @@ an empty stand-in.
 ### `GET /api/events` — stable (as a signal)
 Server-sent events. **Signal-only contract**: any received message means
 "state changed — re-fetch via the observe/files verbs." Event payload
-contents are unspecified in v0.1 and must not be parsed or switched on.
+contents are unspecified in v1.0 and must not be parsed or switched on.
 
 - **Event naming (closed set):** every change signal is a **default, unnamed
   `message` event** — an `EventSource.onmessage` handler receives all of
-  them. The **only** named event in v0.1 is `degraded`. Stable runtimes will
-  not introduce additional named events within 0.x; a new named event is a
+  them. The **only** named event in v1.0 is `degraded`. Stable runtimes will
+  not introduce additional named events within 1.x; a new named event is a
   contract addition and arrives with a version change.
 - Comment frames (lines starting `:`) are keepalives; EventSource ignores
   them natively.

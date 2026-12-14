@@ -1,6 +1,6 @@
 # Focus — what the user is looking at
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 Everything here is **opt-in and additive**. A surface that reports no focus
 behaves exactly as it did before this document existed, and `contractVersion`

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// openrig studio — reference runtime, contract v0.1.
+// openrig studio — reference runtime, contract v1.0.
 //
 // A zero-dependency HTTP server that is the SDK's contract boundary:
 //   - serves the shell (shell.html) and the surfaces it hosts
@@ -121,7 +121,7 @@ const BOUND_ROOTS = (() => {
   }
 })();
 
-const CONTRACT_VERSION = "0.1";
+const CONTRACT_VERSION = "1.0";
 // PROCESS IDENTITY — the answer to "the agent edited the page, when may I reload?"
 //
 // Minted once per process and never derived from a file. A studio COPIES surfaces

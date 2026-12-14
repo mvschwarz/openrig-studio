@@ -1,6 +1,6 @@
 # Installing an app — the manifest contract
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 `manifest.md` covers registering a **surface**: a page that loads in the shell.
 This document covers installing an **app**: a surface *plus* the backend it

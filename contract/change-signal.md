@@ -1,6 +1,6 @@
 # The change signal — markers, refresh, and state that survives a reload
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 Everything in this document is **opt-in and additive**. A surface that adopts
 none of it behaves exactly as it did before this document existed, and

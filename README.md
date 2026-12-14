@@ -72,7 +72,7 @@ contract wins and the skill has a bug.
 
 ## Status
 
-Pre-release. For the package version, run `npm pkg get version` in this checkout. Contract v0.1, which moves only
+Pre-release. For the package version, run `npm pkg get version` in this checkout. Contract v1.0, which moves only
 on a breaking change. Release notes:
 [docs/whats-new.md](docs/whats-new.md).
 

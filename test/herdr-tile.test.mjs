@@ -459,18 +459,32 @@ test("with a task view only the daemon's verified viewer is shown; unconfirmed, 
   assert.deepEqual(daemon.opened(), []);
 });
 
-test("an explicitly read-only viewer refuses Type and Take over before Herdr", async (t) => {
-  for (const [why, viewer] of [["readOnly true", { terminalId: T1, readOnly: true }]]) {
+test("only an explicitly writable viewer permits Type and Take over; other viewers stay watchable", async (t) => {
+  for (const [why, fields] of [
+    ["absent", {}],
+    ["null", { readOnly: null }],
+    ["string false", { readOnly: "false" }],
+    ["string true", { readOnly: "true" }],
+    ["number", { readOnly: 0 }],
+    ["object", { readOnly: {} }],
+    ["true", { readOnly: true }],
+  ]) {
+    const viewer = { terminalId: T1, ...fields };
     const daemon = await fakeDaemon(t, { preview: PREVIEW(viewer) }),
       h = fakeHerdr(t, { panes: VIEW_PANES });
     const env = { STUDIO_HERDR_BIN: h.bin, STUDIO_AGENTS_DAEMON: daemon.url };
     assert.equal(
-      await run(["type", VIEW, T1, "type"], env, LINE.readOnly + "\r\n"),
+      await run(["type", VIEW, T1, "type"], env, LINE.readOnly + "\r\n", "must not reach Type\n"),
       LINE.readOnly + "\r\n",
       why,
     );
     assert.equal(
-      await run(["type", VIEW, T1, "takeover"], env, LINE.readOnly + "\r\n"),
+      await run(
+        ["type", VIEW, T1, "takeover"],
+        env,
+        LINE.readOnly + "\r\n",
+        "must not reach Take over\n",
+      ),
       LINE.readOnly + "\r\n",
       why,
     );
@@ -479,6 +493,7 @@ test("an explicitly read-only viewer refuses Type and Take over before Herdr", a
       [],
       why,
     );
+    assert.equal(h.stdin(), "", `${why}: no input forwarded`);
     assert.equal(
       await run(["watch", VIEW, T1], env, `OBSERVED ${T1}\r\n`),
       `OBSERVED ${T1}\r\n`,
@@ -487,13 +502,15 @@ test("an explicitly read-only viewer refuses Type and Take over before Herdr", a
   }
 });
 
-test("a verified viewer with no readOnly flag is writable through Type and Take over", async (t) => {
-  const daemon = await fakeDaemon(t, { preview: PREVIEW({ terminalId: T1 }) }),
+test("an explicitly writable viewer passes input through Type and Take over", async (t) => {
+  const daemon = await fakeDaemon(t, { preview: PREVIEW({ terminalId: T1, readOnly: false }) }),
     h = fakeHerdr(t, { panes: VIEW_PANES });
   const env = { STUDIO_HERDR_BIN: h.bin, STUDIO_AGENTS_DAEMON: daemon.url };
   for (const mode of ["type", "takeover"]) {
     const expected = `ATTACHED ${T1}${mode === "takeover" ? " --takeover" : ""}\r\n`;
-    assert.equal(await run(["type", VIEW, T1, mode], env, expected), expected);
+    const input = `input for ${mode}\n`;
+    assert.equal(await run(["type", VIEW, T1, mode], env, expected, input), expected);
+    assert.ok(h.stdin().includes(input), `${mode} forwarded input`);
   }
 });
 

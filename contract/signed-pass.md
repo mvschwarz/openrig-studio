@@ -1,5 +1,7 @@
 # Signed-pass sign-in
 
+contractVersion: 1.0
+
 How a Studio admits people who signed in with an issuer: a short-lived **signed pass** per person, and a **session statement** the
 Studio asks the issuer for, so one person's sign-out or removal ends only their own access. The code is in `lib/signed-pass/`:
 `verifier.mjs`, `subject-state.mjs` and `streams.mjs`. A Studio's admission hook and a sign-in door in front of a Studio both use it,
@@ -135,6 +137,34 @@ outage rule at once, and the next ask runs behind it. That covers someone seen l
 conflict. Without it, such a request waits for the next ask, up to its 10 s deadline, every time the issuer is asked again during a hang.
 The decision is the outage rule's own, so a healthy issuer is asked exactly as before, however long ago an ask once failed. A known sign-out, ending, conflict or renewed epoch
 is refused at once, and the pass's `exp` still holds.
+
+## The door's people list
+
+The standalone door's `GET /.openrig/signin/people` is part of this stable contract. After verifying the viewer's pass,
+its signed back-channel request reads the issuer's `POST /api/studio/people-list`. Admission, not the viewer's
+role label, decides whether to read it. A successful local response is:
+
+```json
+{ "ok": true, "people": [{ "email": "person@example.com", "role": "evaluator", "state": "admitted" }] }
+```
+
+Each entry has an `email` string of at most 320 characters containing one non-whitespace `@` separator, a `state`
+of `admitted` or `pending`, and an optional `role` string of at most 80 characters. An absent, non-string or longer
+role is omitted; an arbitrary shorter role label is retained. Entries with an invalid email or state are omitted.
+No entry is filtered by role. Consumers must handle an absent role and must not use a label as a permission.
+
+The local role-specific `403 { "ok": false, "why": "not_for_reviewers" }` is retired. A missing or invalid pass
+still returns 401, a cross-site request still returns 403, a non-GET returns 405, and an unavailable or malformed
+issuer response returns 502. An issuer's 403 still returns local `403 { "ok": false, "why": "ended" }`.
+
+## Moving from contract 0.1 to 1.0
+
+The verifier no longer returns `workspace access missing` or `workspace authorization missing`. Its successful
+result still includes `access` and `workspace`, now as a string or `null`. The claims and error set are stable,
+so these changes require contract 1.0. Update consumers that switch on those retired reasons or assume an enum
+before adopting this contract; the people-list role is optional and may be a label they have not seen before.
+Existing valid passes still verify. Install the new verifiers before an issuer starts omitting the old labels:
+contract 0.1 verifiers require them. This SDK change does not change an issuer's existing grants or session epochs.
 
 ## Stability
 

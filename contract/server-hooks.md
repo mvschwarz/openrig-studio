@@ -1,6 +1,6 @@
 # Server hooks: who may use a Studio
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 A Studio (`tools/studio.mjs`) owns one origin. By default it answers **only this computer**. A deployment that admits people
 another way, such as a sign-in in front of a hosted box, installs **server hooks**: one module that decides every request and
@@ -262,7 +262,7 @@ proxied and its WebSocket tunnelled the same way as the Desktop's.
   an executable), fresh on each call. A read that fails is `503`, never an empty list. `STUDIO_RIG_NAME` adds each seat's
   session name. `?view=qitem:<id>` (the only parameter) reads one task's agents from the OpenRig daemon at
   `STUDIO_AGENTS_DAEMON` (`http://127.0.0.1:<port>`, loopback only), with the bearer from `STUDIO_AGENTS_DAEMON_TOKEN_FILE` (a
-  file owned by the Studio's user, mode `0600`) when one is set. A terminal id is listed only for a viewer the daemon has verified.
+  file owned by the Studio's user, mode `0600`) when one is set. A terminal id is listed only for a viewer the daemon has verified. Each such member carries an explicit `readOnly` boolean: it is `false` only when the daemon reports boolean `false`; absent, null, non-boolean and true values are watch-only.
 - **`POST /api/agents/ensure`:** asks the daemon to ensure a task member's viewer. The `Origin` must be one of
   `SIGNIN_ORIGINS`; the body is JSON (`415` otherwise) of at most 4096 bytes (`413`), exactly
   `{ view, member: { hostId, nodeId }, expectedPlan }` (`400 body_invalid` otherwise). The daemon's answer comes back as it gave

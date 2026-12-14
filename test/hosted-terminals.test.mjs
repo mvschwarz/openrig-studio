@@ -851,7 +851,7 @@ test("task views from the box's daemon: the list, its refusals, and the person's
   );
   const list = () => s.get(`/api/agents/terminals?view=${encodeURIComponent(VIEW)}`);
 
-  // The list: the daemon's members; a terminal ONLY for a verified viewer; writable unless the daemon explicitly describes a read-only viewer.
+  // The list: the daemon's members; a terminal ONLY for a verified viewer; writable only on an explicit false capability.
   const r = await list();
   assert.equal(r.status, 200);
   const j = r.json();
@@ -895,7 +895,7 @@ test("task views from the box's daemon: the list, its refusals, and the person's
       availability: "available",
       viewerStatus: "verified",
       terminal_id: T3,
-      readOnly: false,
+      readOnly: true,
     },
   ]);
   const prev = daemon.calls.find((c) => c.path === "/api/terminal/preview");
@@ -906,6 +906,24 @@ test("task views from the box's daemon: the list, its refusals, and the person's
     ["{}"],
     "the probe sends {} only",
   );
+  for (const [why, fields, readOnly] of [
+    ["absent", {}, true],
+    ["null", { readOnly: null }, true],
+    ["string false", { readOnly: "false" }, true],
+    ["string true", { readOnly: "true" }, true],
+    ["number", { readOnly: 0 }, true],
+    ["object", { readOnly: {} }, true],
+    ["true", { readOnly: true }, true],
+    ["false", { readOnly: false }, false],
+  ]) {
+    const preview = structuredClone(PREVIEW);
+    preview.task.members[0].viewer = { terminalId: T1, ...fields };
+    daemon.cfg.preview = (_u, send) => send(200, preview);
+    const member = (await list()).json().members[0];
+    assert.equal(member.readOnly, readOnly, why);
+    assert.equal(typeof member.readOnly, "boolean", `${why}: explicit capability for the page`);
+  }
+  daemon.cfg.preview = null;
   daemon.cfg.core = "a1";
   assert.equal((await list()).json().ensure, false, "task views without the ensure route");
 

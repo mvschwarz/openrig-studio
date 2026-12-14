@@ -16,14 +16,14 @@ commands.
       "name": "@openrig/studio", "version": "<sdk-version>",
       "artifact": { "file": "sdk.tar.gz", "sha256": "<64 hex>", "bytes": 123 },
       "source": { "repo": "openrig-studio", "rev": "<git revision>" },
-      "interfaces": { "studioContract": "v0.1", "sampleApi": "v2" },
+      "interfaces": { "studioContract": "v1.0", "sampleApi": "v2" },
       "vendorBaseline": { "file": "sdk.sha256", "sha256": "<64 hex>" }
     },
     "studioApps": {
       "name": "@openrig/studio-apps", "version": "<apps-version>",
       "artifact": { "file": "apps.tar.gz", "sha256": "<64 hex>", "bytes": 123 },
       "source": { "repo": "openrig-studio-apps", "rev": "<git revision>" },
-      "requires": { "studioSdk": "<supported-sdk-range>", "studioContract": "v0.1", "sampleApi": "v2" },
+      "requires": { "studioSdk": "<supported-sdk-range>", "studioContract": "v1.0", "sampleApi": "v2" },
       "vendorBaseline": { "file": "apps.sha256", "sha256": "<64 hex>" }
     }
   },

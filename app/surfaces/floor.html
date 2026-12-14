@@ -537,7 +537,7 @@
         // contract-meta compatibility rule: capabilities present + same major.
         // (Exact-match rejects contract-compatible minor runtimes.)
         const major = String(contract.contractVersion ?? '').split('.')[0];
-        if (major !== '0' || missing.length) {
+        if (major !== '1' || missing.length) {
           throw new Error(`Unsupported runtime contract ${contract.contractVersion}${missing.length ? `; missing ${missing.join(', ')}` : ''}`);
         }
         await loadWelcome();

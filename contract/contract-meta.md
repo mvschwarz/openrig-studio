@@ -1,6 +1,6 @@
 # Contract meta — versioning, stability, and how to read this contract
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 This directory IS the openrig studio SDK contract **for building a surface**. If
 you are a coding agent building one: read the four core documents below plus
@@ -53,7 +53,7 @@ Two schemas sit beside them: `surface-row.schema.json` for a manifest row, and
 
 ```json
 {
-  "contractVersion": "0.1",
+  "contractVersion": "1.0",
   "runtime": { "name": "openrig-studio", "version": "<this runtime package's version, or null>", "flavor": "reference-fixture", "boot": "<opaque id, stable for this process>", "routes": ["/api/contract", "…"] },
   "capabilities": ["contract.meta", "observe.factory-state", "stream.events", "files.read",
                    "shell.protocol", "focus.read", "focus.write", "drive.read", "drive.write",
@@ -164,7 +164,7 @@ This endpoint is the first thing to read against a live runtime.
 
 Every route, field, and message type in this contract carries one of:
 
-- **stable** — changes only additively while the contract is 0.x. Removal or
+- **stable** — changes only additively within a major contract version. Removal or
   rename requires a major version bump with a deprecation note.
 - **provisional** — may change with a minor bump. Usable, but re-check on
   version changes. Marked in-line wherever it appears.
@@ -183,6 +183,14 @@ Additive fields and new routes are non-breaking. Breaking changes move
 `contractVersion` and are named in a changelog entry.
 
 ### Changelog
+
+- **1.0 — shared facilities after admission (BREAKING).** The stable signed-pass contract no longer requires
+  enumerated `access` and `workspace` claims. They are optional string labels, returned as `null` when absent or
+  non-string. The verifier retires `workspace access missing` and `workspace authorization missing`.
+  The door's people-list response now includes every admitted role; `role` is optional rather than a required
+  `owner`/`collaborator` enum. The local `not_for_reviewers` refusal is retired. See `signed-pass.md` for the full
+  shape and migration note. These stable shape and error changes require the major contract bump from 0.1 to 1.0;
+  the package version remains independent.
 
 - **Drive per-surface delivery (BREAKING).** `POST /api/drive` now
   requires a `surface` field and refuses an unaddressed op with `400`; `GET

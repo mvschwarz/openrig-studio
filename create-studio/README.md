@@ -1,7 +1,7 @@
 # @openrig/create-studio
 
 The create-app on-ramp: scaffold a working openrig studio surface, wired to
-contract v0.1, in one command.
+contract v1.0, in one command.
 
 ## Status of the public command
 

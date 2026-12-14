@@ -1,7 +1,7 @@
 {
   "name": "@openrig/create-studio",
   "version": "0.1.0",
-  "description": "Scaffold a new openrig studio surface project wired to contract v0.1.",
+  "description": "Scaffold a new openrig studio surface project wired to contract v1.0.",
   "type": "module",
   "bin": {
     "create-studio": "./index.mjs"

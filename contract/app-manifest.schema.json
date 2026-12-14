@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/mvschwarz/openrig-studio/contract/app-manifest.schema.json",
-  "title": "openrig studio — app manifest, app.json (contract v0.1)",
-  "description": "Declares an APP: a surface plus the backend it calls, the directories it needs, and the binaries it requires. Stability: fields marked x-stability 'stable' change only additively while the contract is 0.x; 'provisional' fields may change with a minor bump. Field semantics and the reconciliation rules are in app-manifest.md. A fact belongs to the thing that knows it — how to RUN a provider and which verbs it ANSWERS live in the provider's own provider.json, never here.",
+  "title": "openrig studio — app manifest, app.json (contract v1.0)",
+  "description": "Declares an APP: a surface plus the backend it calls, the directories it needs, and the binaries it requires. Stability: fields marked x-stability 'stable' change only additively within a major contract version; 'provisional' fields may change with a minor bump. Field semantics and the reconciliation rules are in app-manifest.md. A fact belongs to the thing that knows it — how to RUN a provider and which verbs it ANSWERS live in the provider's own provider.json, never here.",
   "type": "object",
   "required": ["manifest_version", "id", "name", "surface"],
   "properties": {

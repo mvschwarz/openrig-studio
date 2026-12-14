@@ -86,6 +86,20 @@ test("a studio serving THIS run's directory is reused", () => {
   assert.equal(d.outcome, REUSE, d.reason);
 });
 
+test("ownership detection recognizes both installed 0.x and current 1.x Studios, and refuses an unknown major", () => {
+  for (const [version, outcome] of [
+    ["0.1", REUSE],
+    ["1.0", REUSE],
+    ["1.2", REUSE],
+    ["2.0", NOT_MINE],
+  ]) {
+    const doc = JSON.parse(studio(MINE));
+    doc.contractVersion = version;
+    const d = reuseDecision({ body: JSON.stringify(doc), expectedDir: MINE });
+    assert.equal(d.outcome, outcome, `${version}: ${d.reason}`);
+  }
+});
+
 test("a studio serving a DIFFERENT directory is refused, and both paths are named", () => {
   const theirs = "/home/op/other-studio/.runtime/surfaces";
   const d = reuseDecision({ body: studio(theirs), expectedDir: MINE });

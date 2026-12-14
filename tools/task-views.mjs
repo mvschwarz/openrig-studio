@@ -21,8 +21,8 @@
 //     this process's user, no group or other access), at each preview, probe and ensure; never from the request, never logged.
 //     Unset: they are sent without one (a daemon with no terminal token). A daemon that refuses it (401/403) is unreadable, said so.
 //   - A member's terminal id is passed on ONLY when the daemon says its viewer is verified. "unconfirmed" stays unconfirmed;
-//     "not-provisioned" has no terminal. A verified viewer is writable unless the daemon explicitly says readOnly: true
-//     for a viewer with no input channel. Missing is writable.
+//     "not-provisioned" has no terminal. A verified viewer is writable only when the daemon explicitly says readOnly: false.
+//     Missing, null or malformed flags describe no confirmed input channel and stay watch-only.
 import fs from "node:fs";
 import path from "node:path";
 
@@ -167,7 +167,7 @@ async function taskView(target, view) {
     if (SESSION.test(out.seat)) out.session = out.seat;
     if (m.viewerStatus === "verified" && typeof m.viewer?.terminalId === "string") {
       out.terminal_id = m.viewer.terminalId;
-      out.readOnly = m.viewer.readOnly === true;
+      out.readOnly = m.viewer.readOnly !== false;
     }
     return out;
   });

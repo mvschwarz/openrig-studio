@@ -60,7 +60,7 @@ function render(state) {
     fetch: (url) =>
       url === "/api/contract"
         ? answer({
-            contractVersion: "0.1",
+            contractVersion: "1.0",
             capabilities: ["observe.factory-state", "stream.events"],
           })
         : url === "/api/factory/state"

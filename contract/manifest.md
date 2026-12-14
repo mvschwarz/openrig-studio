@@ -1,6 +1,6 @@
 # The surface manifest — how a surface registers
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 The manifest is `app/surfaces.json`. The shell renders its rail from it; the
 runtime validates it. One row in `surfaces[]` = one surface = one door.
