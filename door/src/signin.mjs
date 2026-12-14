@@ -326,14 +326,21 @@ export function createSignin(cfg) {
     const jar = readCookies(req.headers?.cookie),
       passValue = jar.get(DOOR_COOKIE);
     const pass = passValue && passValue.length <= 8192 ? await cfg.verify(passValue) : null;
-    // A live pass that isn't this person's, or that was issued after the token: a later sign-in. Kept; the window still gets its return.
-    const keep = !!pass?.ok && (pass.sub !== token.sub || !(pass.iat <= token.iat));
+    // A live pass the window isn't signing out (another subject's, or one issued after the token: a later sign-in) is kept, and the
+    // return says so (left=kept), so the issuer shows this Studio as still signed in, never as signed out. Milliseconds order the two
+    // when both carry them; a pass without them is compared in whole seconds.
+    const later =
+      Number.isSafeInteger(pass?.ims) && Number.isSafeInteger(token.ims)
+        ? pass.ims > token.ims
+        : pass?.iat > token.iat;
+    const keep = !!pass?.ok && (!token.subs.includes(pass.sub) || later);
     const cleared = [];
     if (!keep) {
       cleared.push(cookie(DOOR_COOKIE, "", 0));
       for (const name of jar.keys())
         if (name.startsWith(FLOW_COOKIE_PREFIX)) cleared.push(cookie(name, "", 0));
     }
+    if (keep) back.searchParams.set("left", "kept");
     res.writeHead(303, {
       ...headers,
       location: back.href,

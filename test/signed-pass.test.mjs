@@ -1415,7 +1415,16 @@ test("a leave token is checked with the same keys but is never a pass, and a pas
   const ok = await verify.leave(leave());
   assert.deepEqual(
     { ...ok, iat: typeof ok.iat, exp: typeof ok.exp },
-    { ok: true, via: "leave", aud: CLIENT, sub: OWNER, iat: "number", exp: "number" },
+    {
+      ok: true,
+      via: "leave",
+      aud: CLIENT,
+      sub: OWNER,
+      subs: [OWNER],
+      iat: "number",
+      ims: null,
+      exp: "number",
+    },
   );
   assert.equal((await verify(leave())).reason, "not a pass");
   assert.equal((await verify.leave(iss.pass())).reason, "not a leave token");
@@ -1428,4 +1437,31 @@ test("a leave token is checked with the same keys but is never a pass, and a pas
   assert.equal((await verify.leave(leave({ jti: "" }))).reason, "unverifiable");
   const p = await verify(iss.pass({ iat: nowS() - 100 }));
   assert.equal(p.iat, nowS() - 100);
+});
+
+test("leave tokens and passes carry their issue milliseconds when given, and a leave token's subjects must include its sub", async (t) => {
+  const iss = await issuer(t),
+    verify = verifierFor(iss);
+  const leave = (over = {}) =>
+    iss.sign(
+      { alg: "ES256", typ: LEAVE_TYP, kid: "k1" },
+      {
+        iss: iss.url,
+        aud: CLIENT,
+        sub: OWNER,
+        iat: nowS() - 5,
+        exp: nowS() + 595,
+        jti: "n1",
+        ...over,
+      },
+    );
+  const ms = nowS() * 1000 - 4321;
+  assert.equal((await verify.leave(leave({ ims: ms }))).ims, ms);
+  assert.deepEqual((await verify.leave(leave({ subs: [OWNER, COLLEAGUE] }))).subs, [
+    OWNER,
+    COLLEAGUE,
+  ]);
+  assert.equal((await verify.leave(leave({ subs: [COLLEAGUE] }))).ok, false, "subs without sub");
+  assert.equal((await verify.leave(leave({ ims: 1.5 }))).ok, false, "ims must be a whole number");
+  assert.equal((await verify(iss.pass({ ims: ms }))).ims, ms);
 });

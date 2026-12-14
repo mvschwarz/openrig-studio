@@ -451,7 +451,8 @@ test("another page's leave link signs no one out: no token, or a forged, expired
   );
   assert.equal(two.status, 403, "two tokens");
 });
-test("an old leave link opened after a fresh sign-in keeps the new pass; another person's pass is kept too", async () => {
+const keptBack = issuerLeaveBack + "&left=kept";
+test("an old leave link opened after a fresh sign-in keeps the new pass and says so; another person's pass is kept too", async () => {
   const { s } = await leaveSignin();
   const old = lt({ iat: T() - 300, exp: T() + 300 });
   const r = res();
@@ -463,7 +464,11 @@ test("an old leave link opened after a fresh sign-in keeps the new pass; another
     r,
   );
   assert.equal(r.status, 303);
-  assert.equal(r.headers.location, issuerLeaveBack);
+  assert.equal(
+    r.headers.location,
+    keptBack,
+    "the issuer is told it was kept, never that it signed out",
+  );
   assert.equal(r.headers["set-cookie"], undefined, "the fresh pass and its flows are untouched");
   const other = res();
   await s.leave(
@@ -474,6 +479,63 @@ test("an old leave link opened after a fresh sign-in keeps the new pass; another
     other,
   );
   assert.equal(other.headers["set-cookie"], undefined);
+  assert.equal(other.headers.location, keptBack);
+});
+test("within one second, the milliseconds decide: a sign-in after the token is kept, one before it is signed out", async () => {
+  const { s } = await leaveSignin();
+  const t = T() - 30,
+    token = lt({ iat: t, ims: t * 1000 + 400 });
+  const later = res();
+  await s.leave(
+    leaveReq(
+      { back: issuerLeaveBack, lt: token },
+      "__Host-orc_door=" + passJwt({ iat: t, ims: t * 1000 + 900 }),
+    ),
+    later,
+  );
+  assert.equal(later.headers["set-cookie"], undefined);
+  assert.equal(later.headers.location, keptBack);
+  const earlier = res();
+  await s.leave(
+    leaveReq(
+      { back: issuerLeaveBack, lt: token },
+      "__Host-orc_door=" + passJwt({ iat: t, ims: t * 1000 + 100 }),
+    ),
+    earlier,
+  );
+  assert.equal(earlier.headers["set-cookie"].length, 1);
+  assert.equal(earlier.headers.location, issuerLeaveBack);
+  const noMs = res();
+  await s.leave(
+    leaveReq({ back: issuerLeaveBack, lt: token }, "__Host-orc_door=" + passJwt({ iat: t })),
+    noMs,
+  );
+  assert.equal(
+    noMs.headers["set-cookie"].length,
+    1,
+    "a pass without milliseconds: whole seconds, the same second is the token's",
+  );
+});
+test("one token covers every subject the browser holds the Studio as (a person who is also its reviewer)", async () => {
+  const { s } = await leaveSignin();
+  const r = res();
+  await s.leave(
+    leaveReq(
+      { back: issuerLeaveBack, lt: lt({ sub: "person-1", subs: ["person-1", "reviewer-1"] }) },
+      "__Host-orc_door=" + passJwt({ sub: "reviewer-1", access: "evaluator" }),
+    ),
+    r,
+  );
+  assert.equal(r.headers["set-cookie"].length, 1);
+  assert.equal(r.headers.location, issuerLeaveBack);
+  for (const subs of [[], ["other"], "person-1", ["a", "b", "c", "d", "e"]]) {
+    const bad = res();
+    await s.leave(
+      leaveReq({ back: issuerLeaveBack, lt: lt({ subs }) }, "__Host-orc_door=" + passJwt()),
+      bad,
+    );
+    assert.equal(bad.status, 403, JSON.stringify(subs));
+  }
 });
 test("no pass, or one that no longer verifies: cleared and returned; other methods refuse", async () => {
   const { s } = await leaveSignin();
