@@ -9,6 +9,7 @@ export const SIGNIN_PREFIX = "/.openrig/signin/";
 export const START_PATH = "/.openrig/signin/start";
 export const CALLBACK_PATH = "/.openrig/signin/callback";
 export const SIGNOUT_PATH = "/.openrig/signin/signout";
+export const LEAVE_PATH = "/.openrig/signin/leave";
 export const PEOPLE_PATH = "/.openrig/signin/people";
 export const MAX_PEOPLE_BYTES = 256 * 1024,
   MAX_PEOPLE = 500;
@@ -21,6 +22,11 @@ export const PASS_COOKIE_KEEP_S = 7 * 86_400;
 const STATE_RE = /^[A-Za-z0-9_-]{43}$/;
 const b64u = (b) => Buffer.from(b).toString("base64url");
 const rand = (n) => b64u(crypto.randomBytes(n));
+const escHtml = (v) =>
+  String(v).replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
 const cookie = (name, value, maxAge) =>
   `${name}=${value}; Max-Age=${Math.max(0, Math.floor(maxAge))}; Path=/; Secure; HttpOnly; SameSite=Lax`;
 export function readCookies(header) {
@@ -128,7 +134,7 @@ async function readCapped(r, max) {
 
 /**
  * @param {{ issuer: string, clientId: string, host: string, flowKey: Buffer, key: crypto.KeyObject, kid: string,
- *   verify: (token: string) => Promise<any>, fetchImpl?: typeof fetch, nowS?: () => number }} cfg
+ *   verify: ((token: string, opts?: { fresh?: boolean }) => Promise<any>) & { leave?: (token: string) => Promise<any> }, fetchImpl?: typeof fetch, nowS?: () => number }} cfg
  */
 export function createSignin(cfg) {
   const nowS = cfg.nowS ?? (() => Math.floor(Date.now() / 1000)),
@@ -271,6 +277,124 @@ export function createSignin(cfg) {
     });
     res.end();
   }
+  /** The issuer's sign-out window leaving this Studio: GET /.openrig/signin/leave?back=<issuer>/signout/return?t=…&lt=…
+   * Clears this door's own cookies only on the issuer's leave token for THIS client (verify.leave), so no other page can sign the person
+   * out by sending them here. With a live pass, only that person's, and only a pass issued no later than the token: an old leave link
+   * opened after a fresh sign-in (history, Back) never clears the new pass; a kept pass is reported (left=kept). No pass, or one that
+   * is definitively invalid or expired: cleared (nothing usable is lost). A pass the door can't check now (keys unavailable, a key no
+   * fresh lookup answered for, a clock that makes it not yet valid, a verifier failure): kept, and no return, so the issuer reads not
+   * reached. A missing or bad token clears nothing and says so.
+   * Known limit: the keep decision is made on the cookie this request carried. If another tab completes a sign-in while this leave is in
+   * flight, the response's Max-Age=0 can remove that newer pass too (cookies are replaced by name; RFC 6265 4.1.1): sign in again.
+   * Makes no sign-out API request to the issuer (checking a pass or token may fetch its keys). */
+  async function leave(req, res) {
+    const headers = {
+      "cache-control": "no-store",
+      "referrer-policy": "no-referrer",
+      "x-content-type-options": "nosniff",
+    };
+    if (req.method !== "GET") {
+      res.writeHead(405, { ...headers, allow: "GET" });
+      return res.end();
+    }
+    let back, lt;
+    try {
+      const q = new URL(req.url ?? "/", "https://local.invalid").searchParams;
+      const backs = q.getAll("back"),
+        lts = q.getAll("lt");
+      const raw = backs.length === 1 ? backs[0] : null;
+      // eslint-disable-next-line no-control-regex -- Redirect targets cannot contain control bytes.
+      if (!raw || raw.length > 8192 || /[\u0000-\u0020\u007f-\u009f]/.test(raw))
+        throw new Error("return");
+      back = new URL(raw);
+      const tokens = back.searchParams.getAll("t");
+      if (
+        back.protocol !== "https:" ||
+        back.origin !== new URL(cfg.issuer).origin ||
+        back.username ||
+        back.password ||
+        back.hash ||
+        back.pathname !== "/signout/return" ||
+        [...back.searchParams.keys()].length !== 1 ||
+        tokens.length !== 1 ||
+        !/^lc1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(tokens[0])
+      )
+        throw new Error("return");
+      lt = lts.length === 1 ? lts[0] : null;
+    } catch {
+      res.writeHead(400, headers);
+      return res.end();
+    }
+    // The door couldn't check (its issuer keys unavailable): nothing is cleared, and no return goes back, so the issuer's window reads
+    // this Studio as not reached and offers Retry. Only a pass that is absent, or definitively invalid or expired, is ever cleared.
+    const unchecked = () => {
+      res.writeHead(503, {
+        ...headers,
+        "content-type": "text/plain; charset=utf-8",
+        "retry-after": "30",
+      });
+      return res.end(
+        "This Studio couldn't check its sign-in just now, so nothing was changed. Try signing out again in a moment.\n",
+      );
+    };
+    const token = lt && typeof cfg.verify?.leave === "function" ? await cfg.verify.leave(lt) : null;
+    if (token?.reason === "keys unavailable" || token?.reason === "verifier error")
+      return unchecked();
+    if (!token?.ok || token.aud !== cfg.clientId) {
+      // One action, named: the configured sign-in service's own sign-out (the same place the door's other sign-out failure
+      // points). A fixed page: no script, nothing from the request.
+      const out = `${cfg.issuer}/signed-out?from=studio`,
+        where = new URL(cfg.issuer).host;
+      res.writeHead(403, {
+        ...headers,
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy":
+          "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      });
+      return res.end(
+        `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
+          `<title>Sign-out link not valid</title><main style="font:16px system-ui;padding:24px;max-width:36em">` +
+          `<h1 style="font-size:20px">This sign-out link isn't valid here</h1><p>Nothing on this Studio was changed.</p>` +
+          `<p><a href="${escHtml(out)}" style="display:inline-block;min-height:44px;line-height:44px">Sign out at ${escHtml(where)}</a></p></main>\n`,
+      );
+    }
+    const jar = readCookies(req.headers?.cookie),
+      passValue = jar.get(DOOR_COOKIE);
+    // fresh: an unknown key is looked up now, past the refetch throttle (the token above already verified, so no outside page can make
+    // the door fetch), so a pass on a just-rotated key is judged like any other. A pass on a key still unknown after that is KEPT, never
+    // cleared: a key-set answer can be a cached copy from before the issuer swapped its key, so it can't prove the key isn't the
+    // issuer's. Also kept: keys unavailable, a time-dependent refusal (this Studio's clock may have stepped back) and the verifier's own
+    // failure. A pass the door can't verify opens nothing, so keeping it costs nothing.
+    const pass =
+      passValue && passValue.length <= 8192 ? await cfg.verify(passValue, { fresh: true }) : null;
+    if (
+      pass &&
+      !pass.ok &&
+      (pass.reason === "keys unavailable" || pass.transient || pass.reason === "unknown key")
+    )
+      return unchecked();
+    // A live pass the window isn't signing out (another subject's, or one issued after the token: a later sign-in) is kept, and the
+    // return says so (left=kept), so the issuer shows this Studio as still signed in, never as signed out. Milliseconds order the two
+    // when both carry them; a pass without them is compared in whole seconds.
+    const later =
+      Number.isSafeInteger(pass?.ims) && Number.isSafeInteger(token.ims)
+        ? pass.ims > token.ims
+        : pass?.iat > token.iat;
+    const keep = !!pass?.ok && (!token.subs.includes(pass.sub) || later);
+    const cleared = [];
+    if (!keep) {
+      cleared.push(cookie(DOOR_COOKIE, "", 0));
+      for (const name of jar.keys())
+        if (name.startsWith(FLOW_COOKIE_PREFIX)) cleared.push(cookie(name, "", 0));
+    }
+    if (keep) back.searchParams.set("left", "kept");
+    res.writeHead(303, {
+      ...headers,
+      location: back.href,
+      ...(cleared.length ? { "set-cookie": cleared } : {}),
+    });
+    return res.end();
+  }
   /** Same-origin sign-out: end this person's sessions at the issuer (its Studio sign-out back-channel), then clear the local cookie. */
   async function signout(req, res) {
     if (req.method !== "POST" || req.headers.origin !== `https://${cfg.host}`) {
@@ -400,5 +524,5 @@ export function createSignin(cfg) {
       ? answer(200, { ok: true, ...body })
       : answer(502, { ok: false, why: "unavailable" });
   }
-  return { start, callback: callbackHandler, signout, peopleList };
+  return { start, callback: callbackHandler, signout, leave, peopleList };
 }

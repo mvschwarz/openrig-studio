@@ -12,6 +12,7 @@ import {
   passFrom,
   PASS_HEADER,
   PASS_TYP,
+  LEAVE_TYP,
 } from "../lib/signed-pass/verifier.mjs";
 import { createSubjectState, readStateKey, STATE_TYP } from "../lib/signed-pass/subject-state.mjs";
 import { EXPIRED, SIGNED_OUT, SESSION_UNKNOWN, RENEWED } from "../lib/signed-pass/streams.mjs";
@@ -1393,4 +1394,278 @@ test("a sign-out learned in an ask's first request is saved at once, and close()
   const c = d2.state.check(COLLEAGUE, EPOCH_B);
   await d2.advance(10_000);
   assert.equal((await c).ok, false);
+});
+
+test("a leave token is checked with the same keys but is never a pass, and a pass is never a leave token; a pass reports its iat", async (t) => {
+  const iss = await issuer(t),
+    verify = verifierFor(iss);
+  const leave = (over = {}) =>
+    iss.sign(
+      { alg: "ES256", typ: LEAVE_TYP, kid: "k1" },
+      {
+        iss: iss.url,
+        aud: CLIENT,
+        sub: OWNER,
+        iat: nowS() - 5,
+        exp: nowS() + 595,
+        jti: "n1",
+        ...over,
+      },
+    );
+  const ok = await verify.leave(leave());
+  assert.deepEqual(
+    { ...ok, iat: typeof ok.iat, exp: typeof ok.exp },
+    {
+      ok: true,
+      via: "leave",
+      aud: CLIENT,
+      sub: OWNER,
+      subs: [OWNER],
+      iat: "number",
+      ims: null,
+      exp: "number",
+    },
+  );
+  assert.equal((await verify(leave())).reason, "not a pass");
+  assert.equal((await verify.leave(iss.pass())).reason, "not a leave token");
+  assert.equal(
+    (await verify.leave(leave({ exp: nowS() + 3600 }))).reason,
+    "lifetime",
+    "at most ten minutes",
+  );
+  assert.equal((await verify.leave(leave({ aud: "another-client" }))).reason, "audience");
+  assert.equal((await verify.leave(leave({ jti: "" }))).reason, "unverifiable");
+  const p = await verify(iss.pass({ iat: nowS() - 100 }));
+  assert.equal(p.iat, nowS() - 100);
+});
+
+test("leave tokens and passes carry their issue milliseconds when given, and a leave token's subjects must include its sub", async (t) => {
+  const iss = await issuer(t),
+    verify = verifierFor(iss);
+  const at = nowS() - 5; // one reading: ims must fall in iat's second, so the fixture never straddles a second boundary
+  const leave = (over = {}) =>
+    iss.sign(
+      { alg: "ES256", typ: LEAVE_TYP, kid: "k1" },
+      {
+        iss: iss.url,
+        aud: CLIENT,
+        sub: OWNER,
+        iat: at,
+        exp: at + 600,
+        jti: "n1",
+        ...over,
+      },
+    );
+  const ms = at * 1000 + 321;
+  assert.equal((await verify.leave(leave({ ims: ms }))).ims, ms);
+  assert.deepEqual((await verify.leave(leave({ subs: [OWNER, COLLEAGUE] }))).subs, [
+    OWNER,
+    COLLEAGUE,
+  ]);
+  assert.equal((await verify.leave(leave({ subs: [COLLEAGUE] }))).ok, false, "subs without sub");
+  assert.equal((await verify.leave(leave({ ims: 1.5 }))).ok, false, "ims must be a whole number");
+  assert.equal((await verify(iss.pass({ iat: at, ims: ms }))).ims, ms);
+});
+
+test("fresh: an unknown kid is looked up past the throttle; checked only when that lookup answered; clock and verifier failures are transient", async () => {
+  const k1 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }),
+    k2 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const jwk = (k, kid) => ({ ...k.publicKey.export({ format: "jwk" }), kid, use: "sig" });
+  let clock = Date.now(),
+    keys = [jwk(k1, "a")],
+    up = true,
+    fetches = 0;
+  const verify = createPassVerifier({
+    issuer: "https://issuer.example",
+    aud: CLIENT,
+    jwksUrl: "https://issuer.example/oidc/jwks",
+    now: () => clock,
+    fetchImpl: async () => {
+      fetches++;
+      if (!up) throw new Error("down");
+      const body = { keys };
+      return { ok: true, headers: { get: () => null }, json: async () => body };
+    },
+  });
+  const at = Math.floor(clock / 1000);
+  const pass = (k, kid, over = {}) => {
+    const body =
+      enc({ alg: "ES256", typ: "openrig-studio+jwt", kid }) +
+      "." +
+      enc({
+        iss: "https://issuer.example",
+        aud: CLIENT,
+        sub: OWNER,
+        email: "o@example.invalid",
+        epoch: EPOCH_A,
+        jti: "j",
+        iat: at,
+        exp: at + 3600,
+        ...over,
+      });
+    return (
+      body +
+      "." +
+      crypto
+        .sign("sha256", Buffer.from(body), { key: k.privateKey, dsaEncoding: "ieee-p1363" })
+        .toString("base64url")
+    );
+  };
+  assert.equal((await verify(pass(k1, "a"))).ok, true);
+  clock += 5_000; // inside the 30 s throttle
+  keys = [jwk(k1, "a"), jwk(k2, "b")];
+  assert.deepEqual(
+    await verify(pass(k2, "b")),
+    { ok: false, reason: "unknown key", checked: false },
+    "throttled: not authoritative",
+  );
+  const n = fetches;
+  assert.equal(
+    (await verify(pass(k2, "b"), { fresh: true })).ok,
+    true,
+    "fresh lookup finds the new key",
+  );
+  assert.equal(fetches, n + 1);
+  assert.deepEqual(await verify(pass(k2, "c"), { fresh: true }), {
+    ok: false,
+    reason: "unknown key",
+    checked: true,
+  });
+  up = false;
+  assert.deepEqual(await verify(pass(k2, "d"), { fresh: true }), {
+    ok: false,
+    reason: "keys unavailable",
+  });
+  // The verifier's clock stepped back past the pass's issue time: transient, not the pass's defect.
+  assert.deepEqual(await verify(pass(k1, "a", { iat: at + 600, exp: at + 1200 })), {
+    ok: false,
+    reason: "not yet valid",
+    transient: true,
+  });
+  // Malformed parts stay the token's own defect, never "verifier error".
+  for (const bad of [
+    "e30.e30.e30",
+    "bm90anNvbg.bm90anNvbg.AAAA",
+    pass(k1, "a").replace(/\.[^.]+$/, ".AAAA"),
+  ])
+    assert.notEqual((await verify(bad)).reason, "verifier error");
+});
+test("a crypto failure inside verify is the verifier's own (transient), never a definite bad signature; a wrong-length signature is the token's", async (t) => {
+  const k1 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const jwk = { ...k1.publicKey.export({ format: "jwk" }), kid: "a", use: "sig" };
+  const verify = createPassVerifier({
+    issuer: "https://issuer.example",
+    aud: CLIENT,
+    jwksUrl: "https://issuer.example/oidc/jwks",
+    fetchImpl: async () => ({
+      ok: true,
+      headers: { get: () => null },
+      json: async () => ({ keys: [jwk] }),
+    }),
+  });
+  const at = Math.floor(Date.now() / 1000);
+  const body =
+    enc({ alg: "ES256", typ: "openrig-studio+jwt", kid: "a" }) +
+    "." +
+    enc({
+      iss: "https://issuer.example",
+      aud: CLIENT,
+      sub: OWNER,
+      email: "o@example.invalid",
+      epoch: EPOCH_A,
+      jti: "j",
+      iat: at,
+      exp: at + 3600,
+    });
+  const sig = crypto.sign("sha256", Buffer.from(body), {
+    key: k1.privateKey,
+    dsaEncoding: "ieee-p1363",
+  });
+  const good = body + "." + sig.toString("base64url");
+  assert.equal((await verify(good)).ok, true);
+  for (const n of [1, 63, 65, 512])
+    assert.deepEqual(
+      await verify(body + "." + Buffer.alloc(n, 7).toString("base64url")),
+      { ok: false, reason: "signature" },
+      `length ${n}`,
+    );
+  assert.deepEqual(
+    await verify(body + "." + Buffer.alloc(64, 7).toString("base64url")),
+    { ok: false, reason: "signature" },
+    "64 wrong bytes",
+  );
+  // Fault injection at the boundary: the platform's verify throws. That's the verifier failing, not the token.
+  t.mock.method(crypto, "verify", () => {
+    throw new Error("injected crypto failure");
+  });
+  assert.deepEqual(await verify(good), { ok: false, reason: "verifier error", transient: true });
+});
+
+test("fresh after a deferred flight: an older in-flight answer without the kid is followed by a new fetch that has it", async () => {
+  const k1 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }),
+    k2 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const jwk = (k, kid) => ({ ...k.publicKey.export({ format: "jwk" }), kid, use: "sig" });
+  let clock = Date.now(),
+    calls = 0,
+    release;
+  const gate = new Promise((r) => (release = r));
+  const verify = createPassVerifier({
+    issuer: "https://issuer.example",
+    aud: CLIENT,
+    jwksUrl: "https://issuer.example/oidc/jwks",
+    now: () => clock,
+    fetchImpl: async () => {
+      calls++;
+      // The first fetch started before the issuer published "b", and answers late without it; the next one has it.
+      const keys = calls === 1 ? [jwk(k1, "a")] : [jwk(k1, "a"), jwk(k2, "b")];
+      if (calls === 1) await gate;
+      return { ok: true, headers: { get: () => null }, json: async () => ({ keys }) };
+    },
+  });
+  const at = Math.floor(clock / 1000);
+  const pass = (k, kid) => {
+    const b =
+      enc({ alg: "ES256", typ: "openrig-studio+jwt", kid }) +
+      "." +
+      enc({
+        iss: "https://issuer.example",
+        aud: CLIENT,
+        sub: OWNER,
+        email: "o@example.invalid",
+        epoch: EPOCH_A,
+        jti: "j",
+        iat: at,
+        exp: at + 3600,
+      });
+    return (
+      b +
+      "." +
+      crypto
+        .sign("sha256", Buffer.from(b), { key: k.privateKey, dsaEncoding: "ieee-p1363" })
+        .toString("base64url")
+    );
+  };
+  const cold = verify(pass(k1, "a")); // starts the (deferred) first fetch
+  await Promise.resolve();
+  const fresh = verify(pass(k2, "b"), { fresh: true }); // joins it, then asks again
+  release();
+  assert.equal((await cold).ok, true);
+  assert.equal((await fresh).ok, true, "the second fetch, made for this check, had the key");
+  assert.equal(calls, 2);
+});
+
+test("ims must agree with iat to the second, on passes and leave tokens", async (t) => {
+  const iss = await issuer(t),
+    verify = verifierFor(iss);
+  const at = nowS() - 5;
+  const leave = (over = {}) =>
+    iss.sign(
+      { alg: "ES256", typ: LEAVE_TYP, kid: "k1" },
+      { iss: iss.url, aud: CLIENT, sub: OWNER, iat: at, exp: at + 600, jti: "n1", ...over },
+    );
+  assert.equal((await verify.leave(leave({ ims: at * 1000 + 999 }))).ok, true);
+  assert.equal((await verify.leave(leave({ ims: (at + 1) * 1000 }))).ok, false);
+  assert.equal((await verify.leave(leave({ ims: at }))).ok, false, "seconds in the ms field");
+  assert.equal((await verify(iss.pass({ iat: at, ims: at * 1000 + 1 }))).ims, at * 1000 + 1);
+  assert.equal((await verify(iss.pass({ iat: at, ims: (at - 1) * 1000 }))).ok, false);
 });

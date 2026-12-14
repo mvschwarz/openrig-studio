@@ -242,6 +242,7 @@ export function createDoor(o) {
       if (path === "/.openrig/signin/start") return o.signin.start(req, res);
       if (path === "/.openrig/signin/callback") return o.signin.callback(req, res);
       if (path === "/.openrig/signin/signout") return o.signin.signout(req, res);
+      if (path === "/.openrig/signin/leave") return o.signin.leave(req, res);
       if (path === "/.openrig/signin/people") return o.signin.peopleList(req, res);
       res.writeHead(404, { "content-type": "text/plain" });
       return res.end("Not found.\n");

@@ -31,6 +31,35 @@ writing an issuer.
 - **Off is closed.** `openrig-door off` stops the door and closes its HTTPS entrances. The daemon stays on loopback, so
   turning the door off never opens remote access.
 
+For browser sign-out, an issuer can send the browser to `/.openrig/signin/leave?back=<issuer URL>&lt=<leave token>` on
+the Studio's name. The leave token is a short-lived token the issuer signs for this Studio (typ `openrig-leave+jwt`,
+ES256, checked with the same keys as a pass: the configured issuer, this Studio's client as `aud`, a subject, a nonce,
+at most ten minutes). Without a valid one, nothing is cleared and the door's page says the link isn't valid, with one
+link: Sign out at the issuer's own sign-out (`<issuer>/signed-out?from=studio`). So another page can't sign someone out
+by sending them there. The leave token's own key isn't looked up early: a token signed with a key the door hasn't
+fetched yet, within 30 seconds of its last fetch (just after a key rotation), reads as not valid, and signing out again
+shortly after works. With a valid token, the door clears its pass and pending sign-in cookies in this
+browser and redirects to `back`. A pass that belongs to someone else, or that was issued after the token (a fresh
+sign-in, then an old leave link from history), is kept, and the return says so (`left=kept`), so the issuer never reports
+it signed out. A pass the door can't judge at that moment is kept too, and the door answers 503 without a return, so the
+issuer shows this Studio as not reached: the issuer's keys couldn't be fetched (a fresh lookup included), a pass on a
+key the issuer's key set doesn't list, a pass this machine's clock reads as issued in the future, or the verifier's own
+failure. A key the door hasn't seen is
+looked up at once, past the usual refetch pause, so a pass on a just-rotated key is judged like any other. A pass on a key
+still unknown after that is kept too: a key set can be a cached copy from before the issuer changed its key, so it can't
+prove the key isn't the issuer's. A pass the door can't verify opens nothing, so keeping it costs nothing. Only an absent pass or a definitively invalid or
+expired one is cleared. Passes and leave tokens may carry `ims`, their issue time in milliseconds from the issuer's one
+clock (it must agree with `iat`); the door orders a pass against a token by it when both carry it, else by whole seconds.
+A later sign-in is told apart only when its issue time is later than the token's. The exception: a pass with no `ims`
+issued in the token's second, or one with the token's exact millisecond, can't be told apart, and is cleared as the one
+being signed out. The return must use HTTPS on the configured issuer's origin, with the exact `/signout/return` path and
+one `t` continuation parameter. Leave makes no sign-out API request to the issuer (checking a token may still fetch the
+issuer's keys), and does not end sessions on other browsers or devices.
+
+Known limit: the door decides from the cookie the leave request carried. If a sign-in completes in another tab while a
+sign-out is in flight, that newer pass can be signed out too (cookies are replaced by name). Sign in again. A leave token
+is a short-lived bearer link (at most ten minutes), not single-use.
+
 ## What it needs
 
 - Node 22 or later, and OpenRig. With `--studio`, OpenRig's managed Studio too: setup turns it on and points it at the
