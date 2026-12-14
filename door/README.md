@@ -38,8 +38,11 @@ at most ten minutes). Without a valid one, nothing is cleared and the door says 
 can't sign someone out by sending them there. With one, the door clears its pass and pending sign-in cookies in this
 browser and redirects to `back`. A pass that belongs to someone else, or that was issued after the token (a fresh
 sign-in, then an old leave link from history), is kept, and the return says so (`left=kept`), so the issuer never reports
-it signed out. A pass the door can't check at that moment (its issuer keys unavailable) is kept too, and the door answers
-503 without a return, so the issuer shows this Studio as not reached; only an absent pass or a definitively invalid or
+it signed out. A pass the door can't judge at that moment is kept too, and the door answers 503 without a return, so the
+issuer shows this Studio as not reached: its issuer keys unavailable, a key the door looked up fresh and couldn't get, a
+pass this machine's clock reads as issued in the future, or the verifier's own failure. A key the door hasn't seen is
+looked up at once, past the usual refetch pause; only an answer from that lookup that lacks the key counts as a definite
+no, which assumes the issuer publishes a key before signing with it. Only an absent pass or a definitively invalid or
 expired one is cleared. Passes and leave tokens may carry `ims`, their issue time in milliseconds from the issuer's one
 clock (it must agree with `iat`); the door orders a pass against a token by it when both carry it, else by whole seconds.
 A later sign-in is told apart only when its issue time is later than the token's. The exception: a pass with no `ims`

@@ -1442,6 +1442,7 @@ test("a leave token is checked with the same keys but is never a pass, and a pas
 test("leave tokens and passes carry their issue milliseconds when given, and a leave token's subjects must include its sub", async (t) => {
   const iss = await issuer(t),
     verify = verifierFor(iss);
+  const at = nowS() - 5; // one reading: ims must fall in iat's second, so the fixture never straddles a second boundary
   const leave = (over = {}) =>
     iss.sign(
       { alg: "ES256", typ: LEAVE_TYP, kid: "k1" },
@@ -1449,13 +1450,13 @@ test("leave tokens and passes carry their issue milliseconds when given, and a l
         iss: iss.url,
         aud: CLIENT,
         sub: OWNER,
-        iat: nowS() - 5,
-        exp: nowS() + 595,
+        iat: at,
+        exp: at + 600,
         jti: "n1",
         ...over,
       },
     );
-  const ms = (nowS() - 5) * 1000 + 321;
+  const ms = at * 1000 + 321;
   assert.equal((await verify.leave(leave({ ims: ms }))).ims, ms);
   assert.deepEqual((await verify.leave(leave({ subs: [OWNER, COLLEAGUE] }))).subs, [
     OWNER,
@@ -1463,9 +1464,92 @@ test("leave tokens and passes carry their issue milliseconds when given, and a l
   ]);
   assert.equal((await verify.leave(leave({ subs: [COLLEAGUE] }))).ok, false, "subs without sub");
   assert.equal((await verify.leave(leave({ ims: 1.5 }))).ok, false, "ims must be a whole number");
-  assert.equal((await verify(iss.pass({ iat: nowS() - 5, ims: ms }))).ims, ms);
+  assert.equal((await verify(iss.pass({ iat: at, ims: ms }))).ims, ms);
 });
 
+test("fresh: an unknown kid is looked up past the throttle; checked only when that lookup answered; clock and verifier failures are transient", async () => {
+  const k1 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" }),
+    k2 = crypto.generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const jwk = (k, kid) => ({ ...k.publicKey.export({ format: "jwk" }), kid, use: "sig" });
+  let clock = Date.now(),
+    keys = [jwk(k1, "a")],
+    up = true,
+    fetches = 0;
+  const verify = createPassVerifier({
+    issuer: "https://issuer.example",
+    aud: CLIENT,
+    jwksUrl: "https://issuer.example/oidc/jwks",
+    now: () => clock,
+    fetchImpl: async () => {
+      fetches++;
+      if (!up) throw new Error("down");
+      const body = { keys };
+      return { ok: true, headers: { get: () => null }, json: async () => body };
+    },
+  });
+  const at = Math.floor(clock / 1000);
+  const pass = (k, kid, over = {}) => {
+    const body =
+      enc({ alg: "ES256", typ: "openrig-studio+jwt", kid }) +
+      "." +
+      enc({
+        iss: "https://issuer.example",
+        aud: CLIENT,
+        sub: OWNER,
+        email: "o@example.invalid",
+        epoch: EPOCH_A,
+        jti: "j",
+        iat: at,
+        exp: at + 3600,
+        ...over,
+      });
+    return (
+      body +
+      "." +
+      crypto
+        .sign("sha256", Buffer.from(body), { key: k.privateKey, dsaEncoding: "ieee-p1363" })
+        .toString("base64url")
+    );
+  };
+  assert.equal((await verify(pass(k1, "a"))).ok, true);
+  clock += 5_000; // inside the 30 s throttle
+  keys = [jwk(k1, "a"), jwk(k2, "b")];
+  assert.deepEqual(
+    await verify(pass(k2, "b")),
+    { ok: false, reason: "unknown key", checked: false },
+    "throttled: not authoritative",
+  );
+  const n = fetches;
+  assert.equal(
+    (await verify(pass(k2, "b"), { fresh: true })).ok,
+    true,
+    "fresh lookup finds the new key",
+  );
+  assert.equal(fetches, n + 1);
+  assert.deepEqual(await verify(pass(k2, "c"), { fresh: true }), {
+    ok: false,
+    reason: "unknown key",
+    checked: true,
+  });
+  up = false;
+  assert.deepEqual(await verify(pass(k2, "d"), { fresh: true }), {
+    ok: false,
+    reason: "keys unavailable",
+  });
+  // The verifier's clock stepped back past the pass's issue time: transient, not the pass's defect.
+  assert.deepEqual(await verify(pass(k1, "a", { iat: at + 600, exp: at + 1200 })), {
+    ok: false,
+    reason: "not yet valid",
+    transient: true,
+  });
+  // Malformed parts stay the token's own defect, never "verifier error".
+  for (const bad of [
+    "e30.e30.e30",
+    "bm90anNvbg.bm90anNvbg.AAAA",
+    pass(k1, "a").replace(/\.[^.]+$/, ".AAAA"),
+  ])
+    assert.notEqual((await verify(bad)).reason, "verifier error");
+});
 test("ims must agree with iat to the second, on passes and leave tokens", async (t) => {
   const iss = await issuer(t),
     verify = verifierFor(iss);

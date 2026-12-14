@@ -129,7 +129,7 @@ async function readCapped(r, max) {
 
 /**
  * @param {{ issuer: string, clientId: string, host: string, flowKey: Buffer, key: crypto.KeyObject, kid: string,
- *   verify: (token: string) => Promise<any>, fetchImpl?: typeof fetch, nowS?: () => number }} cfg
+ *   verify: ((token: string, opts?: { fresh?: boolean }) => Promise<any>) & { leave?: (token: string) => Promise<any> }, fetchImpl?: typeof fetch, nowS?: () => number }} cfg
  */
 export function createSignin(cfg) {
   const nowS = cfg.nowS ?? (() => Math.floor(Date.now() / 1000)),
@@ -276,11 +276,12 @@ export function createSignin(cfg) {
    * Clears this door's own cookies only on the issuer's leave token for THIS client (verify.leave), so no other page can sign the person
    * out by sending them here. With a live pass, only that person's, and only a pass issued no later than the token: an old leave link
    * opened after a fresh sign-in (history, Back) never clears the new pass; a kept pass is reported (left=kept). No pass, or one that
-   * is definitively invalid or expired: cleared (nothing usable is lost). A pass the door can't check now (keys unavailable): kept, and
-   * no return, so the issuer reads not reached. A missing or bad token clears nothing and says so.
+   * is definitively invalid or expired: cleared (nothing usable is lost). A pass the door can't check now (keys unavailable, a key no
+   * fresh lookup answered for, a clock that makes it not yet valid, a verifier failure): kept, and no return, so the issuer reads not
+   * reached. A missing or bad token clears nothing and says so.
    * Known limit: the keep decision is made on the cookie this request carried. If another tab completes a sign-in while this leave is in
    * flight, the response's Max-Age=0 can remove that newer pass too (cookies are replaced by name; RFC 6265 4.1.1): sign in again.
-   * Never calls the issuer. */
+   * Makes no sign-out API request to the issuer (checking a pass or token may fetch its keys). */
   async function leave(req, res) {
     const headers = {
       "cache-control": "no-store",
@@ -332,7 +333,8 @@ export function createSignin(cfg) {
       );
     };
     const token = lt && typeof cfg.verify?.leave === "function" ? await cfg.verify.leave(lt) : null;
-    if (token?.reason === "keys unavailable") return unchecked();
+    if (token?.reason === "keys unavailable" || token?.reason === "verifier error")
+      return unchecked();
     if (!token?.ok || token.aud !== cfg.clientId) {
       res.writeHead(403, { ...headers, "content-type": "text/plain; charset=utf-8" });
       return res.end(
@@ -341,8 +343,19 @@ export function createSignin(cfg) {
     }
     const jar = readCookies(req.headers?.cookie),
       passValue = jar.get(DOOR_COOKIE);
-    const pass = passValue && passValue.length <= 8192 ? await cfg.verify(passValue) : null;
-    if (pass && !pass.ok && pass.reason === "keys unavailable") return unchecked();
+    // fresh: an unknown key is looked up now, past the refetch throttle (the token above already verified, so no outside page can make
+    // the door fetch). Kept, not cleared, whenever the answer isn't definitive: keys unavailable, a key no fresh lookup answered for,
+    // a time-dependent refusal (this Studio's clock may have stepped back) or the verifier's own failure.
+    const pass =
+      passValue && passValue.length <= 8192 ? await cfg.verify(passValue, { fresh: true }) : null;
+    if (
+      pass &&
+      !pass.ok &&
+      (pass.reason === "keys unavailable" ||
+        pass.transient ||
+        (pass.reason === "unknown key" && !pass.checked))
+    )
+      return unchecked();
     // A live pass the window isn't signing out (another subject's, or one issued after the token: a later sign-in) is kept, and the
     // return says so (left=kept), so the issuer shows this Studio as still signed in, never as signed out. Milliseconds order the two
     // when both carry them; a pass without them is compared in whole seconds.

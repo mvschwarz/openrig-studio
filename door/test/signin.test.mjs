@@ -642,6 +642,128 @@ test("a pass the door can't check now (keys unavailable) is kept and the Studio 
   assert.equal(r.headers.location, undefined, "no return, so no success");
   assert.match(r.body, /couldn't check its sign-in/);
 });
+test("inside the refetch throttle, a pass on a key the cache hasn't seen is looked up fresh, never erased on a stale cache", async () => {
+  // The leave key (iss1) was fetched 5 s ago; the issuer has since published a rotated key (iss2) and signed a newer pass with it.
+  const rotated = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  let clock = Date.now(),
+    published = jwks,
+    fetches = 0;
+  const { s } = await leaveSignin({
+    now: () => clock,
+    fetchImpl: async () => {
+      fetches++;
+      const body = published;
+      return { ok: true, headers: { get: () => null }, json: async () => body };
+    },
+  });
+  const warm = res();
+  await s.leave(leaveReq({ back: issuerLeaveBack, lt: lt() }), warm);
+  assert.equal(warm.status, 303);
+  clock += 5_000; // well inside the 30 s throttle
+  published = {
+    keys: [
+      ...jwks.keys,
+      { ...rotated.publicKey.export({ format: "jwk" }), kid: "iss2", use: "sig", alg: "ES256" },
+    ],
+  };
+  const t = T();
+  const newer = jwt(
+    "openrig-studio+jwt",
+    {
+      iss: "https://app.example",
+      aud: "stc123",
+      sub: "person-1",
+      email: "p@example.com",
+      access: "owner",
+      workspace: "full",
+      epoch: "e".repeat(22),
+      jti: "j9",
+      iat: t - 1,
+      exp: t + 3600,
+    },
+    rotated.privateKey,
+    "iss2",
+  );
+  const before = fetches,
+    r = res();
+  await s.leave(
+    leaveReq(
+      { back: issuerLeaveBack, lt: lt({ iat: t - 30, exp: t + 570 }) },
+      "__Host-orc_door=" + newer,
+    ),
+    r,
+  );
+  assert.equal(fetches, before + 1, "looked up now, past the throttle");
+  assert.equal(r.status, 303);
+  assert.equal(r.headers["set-cookie"], undefined, "the newer pass is kept");
+  assert.equal(new URL(r.headers.location).searchParams.get("left"), "kept");
+  // A key a fresh lookup answers without is an authoritative negative: that pass is unusable, and is cleared.
+  const ghost = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const unknown = jwt(
+    "openrig-studio+jwt",
+    {
+      iss: "https://app.example",
+      aud: "stc123",
+      sub: "person-1",
+      email: "p@example.com",
+      epoch: "e".repeat(22),
+      jti: "j8",
+      iat: t - 1,
+      exp: t + 3600,
+    },
+    ghost.privateKey,
+    "gone",
+  );
+  const g = res();
+  await s.leave(leaveReq({ back: issuerLeaveBack, lt: lt() }, "__Host-orc_door=" + unknown), g);
+  assert.equal(g.status, 303);
+  assert.equal(g.headers["set-cookie"].length, 1, "cleared after a lookup that answered");
+});
+test("a pass this Studio's clock calls not yet valid, or a verifier failure, is kept: 503, no return", async () => {
+  // The door's clock stepped back after it accepted a fresh pass: the pass now reads as issued in the future.
+  let clock = Date.now();
+  const { s } = await leaveSignin({ now: () => clock });
+  const t = T();
+  const fresh = passJwt({ iat: t, exp: t + 3600 });
+  clock -= 600_000;
+  const r = res();
+  await s.leave(
+    leaveReq(
+      { back: issuerLeaveBack, lt: lt({ iat: t - 900, exp: t - 400 }) },
+      "__Host-orc_door=" + fresh,
+    ),
+    r,
+  );
+  assert.equal(r.status, 503);
+  assert.equal(r.headers["set-cookie"], undefined, "kept");
+  assert.equal(r.headers.location, undefined);
+  // The verifier's own failure (not the token's defect) is indeterminate too.
+  const verify = async () => ({ ok: false, reason: "verifier error", transient: true });
+  verify.leave = async () => ({
+    ok: true,
+    via: "leave",
+    aud: "stc123",
+    sub: "person-1",
+    subs: ["person-1"],
+    iat: t,
+    ims: null,
+  });
+  const broken = signin({ verify }).s,
+    b = res();
+  await broken.leave(leaveReq({ back: issuerLeaveBack, lt: "x" }, "__Host-orc_door=" + fresh), b);
+  assert.equal(b.status, 503);
+  assert.equal(b.headers["set-cookie"], undefined);
+  // An unknown key that no lookup answered for (defense in depth: fresh always asks) is kept too.
+  const unasked = async () => ({ ok: false, reason: "unknown key", checked: false });
+  unasked.leave = verify.leave;
+  const u = res();
+  await signin({ verify: unasked }).s.leave(
+    leaveReq({ back: issuerLeaveBack, lt: "x" }, "__Host-orc_door=" + fresh),
+    u,
+  );
+  assert.equal(u.status, 503);
+  assert.equal(u.headers["set-cookie"], undefined);
+});
 test("signed timestamps must agree: a leave token or pass whose ims isn't its iat's second is refused, never used to order", async () => {
   const { s } = await leaveSignin();
   const t = T() - 30;
