@@ -272,8 +272,13 @@ export function createSignin(cfg) {
     });
     res.end();
   }
-  /** Issuer's browser-only sign-out: clear this door's own cookies, never call the issuer. */
-  function leave(req, res) {
+  /** The issuer's sign-out window leaving this Studio: GET /.openrig/signin/leave?back=<issuer>/signout/return?t=…&lt=…
+   * Clears this door's own cookies only on the issuer's leave token for THIS client (verify.leave), so no other page can sign the person
+   * out by sending them here. With a live pass, only that person's, and only a pass issued no later than the token: an old leave link
+   * opened after a fresh sign-in (history, Back) never clears the new pass. No pass, or one that no longer verifies: cleared (nothing
+   * usable is lost). A missing or bad token clears nothing and says so; the issuer's window then shows this Studio as not reached.
+   * Never calls the issuer. */
+  async function leave(req, res) {
     const headers = {
       "cache-control": "no-store",
       "referrer-policy": "no-referrer",
@@ -283,9 +288,11 @@ export function createSignin(cfg) {
       res.writeHead(405, { ...headers, allow: "GET" });
       return res.end();
     }
-    let back;
+    let back, lt;
     try {
-      const backs = new URL(req.url ?? "/", "https://local.invalid").searchParams.getAll("back");
+      const q = new URL(req.url ?? "/", "https://local.invalid").searchParams;
+      const backs = q.getAll("back"),
+        lts = q.getAll("lt");
       const raw = backs.length === 1 ? backs[0] : null;
       // eslint-disable-next-line no-control-regex -- Redirect targets cannot contain control bytes.
       if (!raw || raw.length > 8192 || /[\u0000-\u0020\u007f-\u009f]/.test(raw))
@@ -304,14 +311,28 @@ export function createSignin(cfg) {
         !/^lc1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(tokens[0])
       )
         throw new Error("return");
+      lt = lts.length === 1 ? lts[0] : null;
     } catch {
       res.writeHead(400, headers);
       return res.end();
     }
-    const cleared = [cookie(DOOR_COOKIE, "", 0)];
-    for (const name of readCookies(req.headers?.cookie).keys())
-      if (name.startsWith(FLOW_COOKIE_PREFIX)) cleared.push(cookie(name, "", 0));
-    res.writeHead(303, { ...headers, location: back.href, "set-cookie": cleared });
+    const token = lt && typeof cfg.verify?.leave === "function" ? await cfg.verify.leave(lt) : null;
+    if (!token?.ok || token.aud !== cfg.clientId) {
+      res.writeHead(403, { ...headers, "content-type": "text/plain; charset=utf-8" });
+      return res.end("This sign-out link isn't valid here. To sign out, use Sign out on the sign-in service.\n");
+    }
+    const jar = readCookies(req.headers?.cookie),
+      passValue = jar.get(DOOR_COOKIE);
+    const pass = passValue && passValue.length <= 8192 ? await cfg.verify(passValue) : null;
+    // A live pass that isn't this person's, or that was issued after the token: a later sign-in. Kept; the window still gets its return.
+    const keep = !!pass?.ok && (pass.sub !== token.sub || !(pass.iat <= token.iat));
+    const cleared = [];
+    if (!keep) {
+      cleared.push(cookie(DOOR_COOKIE, "", 0));
+      for (const name of jar.keys())
+        if (name.startsWith(FLOW_COOKIE_PREFIX)) cleared.push(cookie(name, "", 0));
+    }
+    res.writeHead(303, { ...headers, location: back.href, ...(cleared.length ? { "set-cookie": cleared } : {}) });
     return res.end();
   }
   /** Same-origin sign-out: end this person's sessions at the issuer (its Studio sign-out back-channel), then clear the local cookie. */

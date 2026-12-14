@@ -31,11 +31,15 @@ writing an issuer.
 - **Off is closed.** `openrig-door off` stops the door and closes its HTTPS entrances. The daemon stays on loopback, so
   turning the door off never opens remote access.
 
-For browser sign-out, an issuer can send the browser to `/.openrig/signin/leave?back=<issuer URL>` on the Studio's
-name. This clears that door's pass and pending sign-in cookies in this browser, then redirects to `back`. The return
-must use HTTPS on the configured issuer's origin, with the exact `/signout/return` path and one `t` continuation
-parameter. This local leave makes no issuer request and does not end
-sessions on other browsers or devices.
+For browser sign-out, an issuer can send the browser to `/.openrig/signin/leave?back=<issuer URL>&lt=<leave token>` on
+the Studio's name. The leave token is a short-lived token the issuer signs for this Studio (typ `openrig-leave+jwt`,
+ES256, checked with the same keys as a pass: the configured issuer, this Studio's client as `aud`, a subject, a nonce,
+at most ten minutes). Without a valid one, nothing is cleared and the door says the link isn't valid, so another page
+can't sign someone out by sending them there. With one, the door clears its pass and pending sign-in cookies in this
+browser and redirects to `back`. A pass that belongs to someone else, or that was issued after the token (a fresh
+sign-in, then an old leave link from history), is kept. The return must use HTTPS on the configured issuer's origin,
+with the exact `/signout/return` path and one `t` continuation parameter. Leave makes no issuer request and does not
+end sessions on other browsers or devices.
 
 ## What it needs
 

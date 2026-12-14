@@ -329,26 +329,90 @@ test("people list: ended admission and failed, oversized or malformed Cloud answ
 
 const leaveContinuation = "lc1." + "a".repeat(40) + "." + "b".repeat(43);
 const issuerLeaveBack = "https://app.example/signout/return?t=" + leaveContinuation;
-test("local leave clears only this browser's door and flow cookies, with no back-channel", () => {
-  const { s, calls } = signin(),
+// The issuer's leave token and passes, signed with a real key and checked by the real verifier (its JWKS served locally).
+const issuerKey = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+const strangerKey = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+const jwks = { keys: [{ ...issuerKey.publicKey.export({ format: "jwk" }), kid: "iss1", use: "sig", alg: "ES256" }] };
+const b64 = (v) => Buffer.from(JSON.stringify(v)).toString("base64url");
+const jwt = (typ, claims, k = issuerKey.privateKey, kid = "iss1") => {
+  const input = b64({ alg: "ES256", typ, kid }) + "." + b64(claims);
+  return input + "." + crypto.sign("sha256", Buffer.from(input), { key: k, dsaEncoding: "ieee-p1363" }).toString("base64url");
+};
+const T = () => Math.floor(Date.now() / 1000);
+const lt = (over = {}, k, kid) => jwt("openrig-leave+jwt", { iss: "https://app.example", aud: "stc123", sub: "person-1", iat: T() - 30, exp: T() + 570, jti: "n1", ...over }, k, kid);
+const passJwt = (over = {}) => jwt("openrig-studio+jwt", { iss: "https://app.example", aud: "stc123", sub: "person-1", email: "p@example.com", access: "owner",
+  workspace: "full", epoch: "e".repeat(22), jti: "j1", iat: T() - 3600, exp: T() + 3600, ...over });
+async function leaveSignin() {
+  const { createPassVerifier } = await import("../../lib/signed-pass/verifier.mjs");
+  const verify = createPassVerifier({ issuer: "https://app.example", aud: "stc123", jwksUrl: "https://app.example/oidc/jwks",
+    fetchImpl: async () => ({ ok: true, headers: { get: () => null }, json: async () => jwks }) });
+  return signin({ verify });
+}
+const leaveReq = (params, cookie = "") => ({ method: "GET", url: "/.openrig/signin/leave?" + new URLSearchParams(params), headers: cookie ? { cookie } : {} });
+const flowName = "__Host-orc_doorflow_" + "a".repeat(16);
+
+test("leave on the issuer's leave token clears only this browser's door and flow cookies, with no back-channel", async () => {
+  const { s, calls } = await leaveSignin(),
     r = res();
-  const flow = "__Host-orc_doorflow_" + "a".repeat(16);
-  const back = issuerLeaveBack;
-  s.leave(
-    {
-      method: "GET",
-      url: "/.openrig/signin/leave?" + new URLSearchParams({ back }),
-      headers: { cookie: "__Host-orc_door=browser-A; " + flow + "=flow-A; other=keep" },
-    },
-    r,
-  );
+  await s.leave(leaveReq({ back: issuerLeaveBack, lt: lt() }, "__Host-orc_door=" + passJwt() + "; " + flowName + "=flow-A; other=keep"), r);
   assert.equal(r.status, 303);
-  assert.equal(r.headers.location, back);
+  assert.equal(r.headers.location, issuerLeaveBack);
   assert.equal(calls.length, 0);
   assert.deepEqual(r.headers["set-cookie"], [
     "__Host-orc_door=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax",
-    flow + "=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax",
+    flowName + "=; Max-Age=0; Path=/; Secure; HttpOnly; SameSite=Lax",
   ]);
+});
+test("another page's leave link signs no one out: no token, or a forged, expired, other-Studio, other-issuer or wrong-kind one", async () => {
+  const { s } = await leaveSignin();
+  const cookie = "__Host-orc_door=" + passJwt() + "; " + flowName + "=f";
+  const bad = {
+    missing: null,
+    forged: lt({}, strangerKey.privateKey, "iss1"),
+    expired: lt({ iat: T() - 700, exp: T() - 100 }),
+    "another Studio": lt({ aud: "stc999" }),
+    "another issuer": lt({ iss: "https://elsewhere.example" }),
+    "a pass, not a leave token": passJwt(),
+    "too long a life": lt({ iat: T() - 10, exp: T() + 3600 }),
+    "no nonce": lt({ jti: "" }),
+  };
+  for (const [why, token] of Object.entries(bad)) {
+    const r = res();
+    await s.leave(leaveReq(token ? { back: issuerLeaveBack, lt: token } : { back: issuerLeaveBack }, cookie), r);
+    assert.equal(r.status, 403, why);
+    assert.equal(r.headers["set-cookie"], undefined, why);
+    assert.equal(r.headers.location, undefined, why);
+    assert.match(r.body, /isn't valid here/, why);
+  }
+  const two = res();
+  await s.leave(leaveReq([["back", issuerLeaveBack], ["lt", lt()], ["lt", lt()]], cookie), two);
+  assert.equal(two.status, 403, "two tokens");
+});
+test("an old leave link opened after a fresh sign-in keeps the new pass; another person's pass is kept too", async () => {
+  const { s } = await leaveSignin();
+  const old = lt({ iat: T() - 300, exp: T() + 300 });
+  const r = res();
+  await s.leave(leaveReq({ back: issuerLeaveBack, lt: old }, "__Host-orc_door=" + passJwt({ iat: T() - 60, jti: "j2" }) + "; " + flowName + "=f"), r);
+  assert.equal(r.status, 303);
+  assert.equal(r.headers.location, issuerLeaveBack);
+  assert.equal(r.headers["set-cookie"], undefined, "the fresh pass and its flows are untouched");
+  const other = res();
+  await s.leave(leaveReq({ back: issuerLeaveBack, lt: lt() }, "__Host-orc_door=" + passJwt({ sub: "person-2" })), other);
+  assert.equal(other.headers["set-cookie"], undefined);
+});
+test("no pass, or one that no longer verifies: cleared and returned; other methods refuse", async () => {
+  const { s } = await leaveSignin();
+  const none = res();
+  await s.leave(leaveReq({ back: issuerLeaveBack, lt: lt() }), none);
+  assert.equal(none.status, 303);
+  assert.equal(none.headers["set-cookie"].length, 1);
+  const expired = res();
+  await s.leave(leaveReq({ back: issuerLeaveBack, lt: lt() }, "__Host-orc_door=" + passJwt({ iat: T() - 8 * 3600, exp: T() - 1 })), expired);
+  assert.equal(expired.status, 303);
+  assert.equal(expired.headers["set-cookie"].length, 1);
+  const bad = res();
+  await s.leave({ method: "POST", url: "/.openrig/signin/leave", headers: {} }, bad);
+  assert.equal(bad.status, 405);
 });
 for (const back of [
   "https://elsewhere.example/",
@@ -365,55 +429,18 @@ for (const back of [
   issuerLeaveBack + "&next=elsewhere",
   issuerLeaveBack + "#fragment",
 ])
-  test("local leave refuses a foreign or malformed return " + back, () => {
-    const { s, calls } = signin(),
+  test("leave refuses a foreign or malformed return before anything else " + back, async () => {
+    const { s, calls } = await leaveSignin(),
       r = res();
-    s.leave(
-      {
-        method: "GET",
-        url: "/.openrig/signin/leave?" + new URLSearchParams({ back }),
-        headers: {},
-      },
-      r,
-    );
+    await s.leave(leaveReq({ back, lt: lt() }, "__Host-orc_door=" + passJwt()), r);
     assert.equal(r.status, 400);
     assert.equal(r.headers["set-cookie"], undefined);
     assert.equal(calls.length, 0);
   });
-test("local leave with no pass returns to the issuer; other methods refuse", () => {
-  const { s } = signin();
-  const r = res();
-  s.leave(
-    {
-      method: "GET",
-      url: "/.openrig/signin/leave?" + new URLSearchParams({ back: issuerLeaveBack }),
-      headers: {},
-    },
-    r,
-  );
-  assert.equal(r.status, 303);
-  assert.equal(r.headers["set-cookie"].length, 1);
-  const bad = res();
-  s.leave({ method: "POST", url: "/.openrig/signin/leave", headers: {} }, bad);
-  assert.equal(bad.status, 405);
-});
-
-test("local leave refuses ambiguous return parameters before clearing cookies", () => {
-  const { s } = signin(),
+test("leave refuses ambiguous return parameters before clearing cookies", async () => {
+  const { s } = await leaveSignin(),
     r = res();
-  s.leave(
-    {
-      method: "GET",
-      url:
-        "/.openrig/signin/leave?" +
-        new URLSearchParams([
-          ["back", issuerLeaveBack],
-          ["back", issuerLeaveBack],
-        ]),
-      headers: { cookie: "__Host-orc_door=keep" },
-    },
-    r,
-  );
+  await s.leave(leaveReq([["back", issuerLeaveBack], ["back", issuerLeaveBack], ["lt", lt()]], "__Host-orc_door=keep"), r);
   assert.equal(r.status, 400);
   assert.equal(r.headers["set-cookie"], undefined);
 });

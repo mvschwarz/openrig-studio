@@ -12,6 +12,7 @@ import {
   passFrom,
   PASS_HEADER,
   PASS_TYP,
+  LEAVE_TYP,
 } from "../lib/signed-pass/verifier.mjs";
 import { createSubjectState, readStateKey, STATE_TYP } from "../lib/signed-pass/subject-state.mjs";
 import { EXPIRED, SIGNED_OUT, SESSION_UNKNOWN, RENEWED } from "../lib/signed-pass/streams.mjs";
@@ -1393,4 +1394,20 @@ test("a sign-out learned in an ask's first request is saved at once, and close()
   const c = d2.state.check(COLLEAGUE, EPOCH_B);
   await d2.advance(10_000);
   assert.equal((await c).ok, false);
+});
+
+test("a leave token is checked with the same keys but is never a pass, and a pass is never a leave token; a pass reports its iat", async (t) => {
+  const iss = await issuer(t),
+    verify = verifierFor(iss);
+  const leave = (over = {}) =>
+    iss.sign({ alg: "ES256", typ: LEAVE_TYP, kid: "k1" }, { iss: iss.url, aud: CLIENT, sub: OWNER, iat: nowS() - 5, exp: nowS() + 595, jti: "n1", ...over });
+  const ok = await verify.leave(leave());
+  assert.deepEqual({ ...ok, iat: typeof ok.iat, exp: typeof ok.exp }, { ok: true, via: "leave", aud: CLIENT, sub: OWNER, iat: "number", exp: "number" });
+  assert.equal((await verify(leave())).reason, "not a pass");
+  assert.equal((await verify.leave(iss.pass())).reason, "not a leave token");
+  assert.equal((await verify.leave(leave({ exp: nowS() + 3600 }))).reason, "lifetime", "at most ten minutes");
+  assert.equal((await verify.leave(leave({ aud: "another-client" }))).reason, "audience");
+  assert.equal((await verify.leave(leave({ jti: "" }))).reason, "unverifiable");
+  const p = await verify(iss.pass({ iat: nowS() - 100 }));
+  assert.equal(p.iat, nowS() - 100);
 });
