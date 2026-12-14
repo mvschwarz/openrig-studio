@@ -36,7 +36,9 @@ the Studio's name. The leave token is a short-lived token the issuer signs for t
 ES256, checked with the same keys as a pass: the configured issuer, this Studio's client as `aud`, a subject, a nonce,
 at most ten minutes). Without a valid one, nothing is cleared and the door's page says the link isn't valid, with one
 link: Sign out at the issuer's own sign-out (`<issuer>/signed-out?from=studio`). So another page can't sign someone out
-by sending them there. With one, the door clears its pass and pending sign-in cookies in this
+by sending them there. The leave token's own key isn't looked up early: a token signed with a key the door hasn't
+fetched yet, within 30 seconds of its last fetch (just after a key rotation), reads as not valid, and signing out again
+shortly after works. With a valid token, the door clears its pass and pending sign-in cookies in this
 browser and redirects to `back`. A pass that belongs to someone else, or that was issued after the token (a fresh
 sign-in, then an old leave link from history), is kept, and the return says so (`left=kept`), so the issuer never reports
 it signed out. A pass the door can't judge at that moment is kept too, and the door answers 503 without a return, so the
