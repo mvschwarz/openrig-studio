@@ -33,7 +33,8 @@ writing an issuer.
 
 For browser sign-out, an issuer can send the browser to `/.openrig/signin/leave?back=<issuer URL>` on the Studio's
 name. This clears that door's pass and pending sign-in cookies in this browser, then redirects to `back`. The return
-must be an absolute URL on the configured issuer's origin. This local leave makes no issuer request and does not end
+must use HTTPS on the configured issuer's origin, with the exact `/signout/return` path and one `t` continuation
+parameter. This local leave makes no issuer request and does not end
 sessions on other browsers or devices.
 
 ## What it needs

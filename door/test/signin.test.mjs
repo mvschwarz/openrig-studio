@@ -327,11 +327,13 @@ test("people list: ended admission and failed, oversized or malformed Cloud answ
   }
 });
 
+const leaveContinuation = "lc1." + "a".repeat(40) + "." + "b".repeat(43);
+const issuerLeaveBack = "https://app.example/signout/return?t=" + leaveContinuation;
 test("local leave clears only this browser's door and flow cookies, with no back-channel", () => {
   const { s, calls } = signin(),
     r = res();
   const flow = "__Host-orc_doorflow_" + "a".repeat(16);
-  const back = "https://app.example/signout?return=owned-test";
+  const back = issuerLeaveBack;
   s.leave(
     {
       method: "GET",
@@ -354,6 +356,14 @@ for (const back of [
   "https://app.example:444/",
   "https://name:pass@app.example/",
   "/relative",
+  "blob:https://app.example/fixture",
+  "https://app.example/unrelated?t=" + leaveContinuation,
+  "https://app.example/signout/return",
+  "https://app.example/signout/return?t=",
+  "https://app.example/signout/return?t=wrong",
+  issuerLeaveBack + "&t=" + leaveContinuation,
+  issuerLeaveBack + "&next=elsewhere",
+  issuerLeaveBack + "#fragment",
 ])
   test("local leave refuses a foreign or malformed return " + back, () => {
     const { s, calls } = signin(),
@@ -376,7 +386,7 @@ test("local leave with no pass returns to the issuer; other methods refuse", () 
   s.leave(
     {
       method: "GET",
-      url: "/.openrig/signin/leave?back=https%3A%2F%2Fapp.example%2Fsignout",
+      url: "/.openrig/signin/leave?" + new URLSearchParams({ back: issuerLeaveBack }),
       headers: {},
     },
     r,
@@ -386,4 +396,24 @@ test("local leave with no pass returns to the issuer; other methods refuse", () 
   const bad = res();
   s.leave({ method: "POST", url: "/.openrig/signin/leave", headers: {} }, bad);
   assert.equal(bad.status, 405);
+});
+
+test("local leave refuses ambiguous return parameters before clearing cookies", () => {
+  const { s } = signin(),
+    r = res();
+  s.leave(
+    {
+      method: "GET",
+      url:
+        "/.openrig/signin/leave?" +
+        new URLSearchParams([
+          ["back", issuerLeaveBack],
+          ["back", issuerLeaveBack],
+        ]),
+      headers: { cookie: "__Host-orc_door=keep" },
+    },
+    r,
+  );
+  assert.equal(r.status, 400);
+  assert.equal(r.headers["set-cookie"], undefined);
 });

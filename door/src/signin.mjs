@@ -285,12 +285,24 @@ export function createSignin(cfg) {
     }
     let back;
     try {
-      const raw = new URL(req.url ?? "/", "https://local.invalid").searchParams.get("back");
+      const backs = new URL(req.url ?? "/", "https://local.invalid").searchParams.getAll("back");
+      const raw = backs.length === 1 ? backs[0] : null;
       // eslint-disable-next-line no-control-regex -- Redirect targets cannot contain control bytes.
       if (!raw || raw.length > 8192 || /[\u0000-\u0020\u007f-\u009f]/.test(raw))
         throw new Error("return");
       back = new URL(raw);
-      if (back.origin !== new URL(cfg.issuer).origin || back.username || back.password || back.hash)
+      const tokens = back.searchParams.getAll("t");
+      if (
+        back.protocol !== "https:" ||
+        back.origin !== new URL(cfg.issuer).origin ||
+        back.username ||
+        back.password ||
+        back.hash ||
+        back.pathname !== "/signout/return" ||
+        [...back.searchParams.keys()].length !== 1 ||
+        tokens.length !== 1 ||
+        !/^lc1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}$/.test(tokens[0])
+      )
         throw new Error("return");
     } catch {
       res.writeHead(400, headers);
