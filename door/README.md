@@ -41,9 +41,12 @@ sign-in, then an old leave link from history), is kept, and the return says so (
 it signed out. A pass the door can't check at that moment (its issuer keys unavailable) is kept too, and the door answers
 503 without a return, so the issuer shows this Studio as not reached; only an absent pass or a definitively invalid or
 expired one is cleared. Passes and leave tokens may carry `ims`, their issue time in milliseconds from the issuer's one
-clock (it must agree with `iat`); the door orders a pass against a token by it, else by whole seconds. The return must use
-HTTPS on the configured issuer's origin, with the exact `/signout/return` path and one `t` continuation parameter. Leave
-makes no issuer request and does not end sessions on other browsers or devices.
+clock (it must agree with `iat`); the door orders a pass against a token by it when both carry it, else by whole seconds.
+A later sign-in is told apart only when its issue time is later than the token's. The exception: a pass with no `ims`
+issued in the token's second, or one with the token's exact millisecond, can't be told apart, and is cleared as the one
+being signed out. The return must use HTTPS on the configured issuer's origin, with the exact `/signout/return` path and
+one `t` continuation parameter. Leave makes no sign-out API request to the issuer (checking a token may still fetch the
+issuer's keys), and does not end sessions on other browsers or devices.
 
 Known limit: the door decides from the cookie the leave request carried. If a sign-in completes in another tab while a
 sign-out is in flight, that newer pass can be signed out too (cookies are replaced by name). Sign in again. A leave token
