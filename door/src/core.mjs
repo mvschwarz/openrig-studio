@@ -1,5 +1,7 @@
 // Core's own Studio, as the door's Studio upstream. Core starts the Studio as its child on a port it chooses (and keeps across restarts when
-// it can), and says where it is in its health answer: GET <daemon>/healthz -> { studio: { state, url } }. The door asks there, keeps the
+// it can), and says where it is in its health answer: GET <daemon>/healthz -> { studio: { state, url, upstream } }. `upstream` is the
+// loopback child; `url` is the person's address, which behind a door is the door's own public origin. A Core that names no `upstream`
+// (before it was added) still gave its loopback child as `url`. The door asks there, keeps the
 // answer for a few seconds, and asks again after a failed connection, so a restarted Studio on a new port is found without restarting
 // the door. Only a loopback http URL is ever used, and only for a Studio Core composed for a door, on Apps at or past the floor.
 import { appsSafe, APPS_FLOOR } from "./setup.mjs";
@@ -25,7 +27,10 @@ export function coreStudioUpstream({
       signal: AbortSignal.timeout(3000),
     });
     const j = r.ok ? await r.json() : null;
-    const url = typeof j?.studio?.url === "string" ? j.studio.url : "";
+    // The loopback child: `upstream` where Core names it, else `url` (older Cores). Never the person's address: behind a door that's the
+    // door itself, and the loopback check below refuses it.
+    const named = j?.studio?.upstream ?? j?.studio?.url;
+    const url = typeof named === "string" ? named : "";
     if (!LOOPBACK_HTTP.test(url) || j.studio.state !== "ready")
       throw new Error("Core has no ready Studio");
     // Only a Studio Core composed for this door checks each pass itself. Otherwise a caller can bypass the door over loopback,
