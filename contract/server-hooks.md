@@ -11,6 +11,13 @@ WebSocket upgrade, and can add to what the Studio shows. The SDK carries no part
 With no hooks, every request and upgrade must carry a `Host` of `127.0.0.1`, `localhost` or `[::1]` on the Studio's own port.
 Anything else gets `403`.
 
+If a supervisor reports a public Tailscale Funnel forwarding to this Studio without sign-in, it sets
+`STUDIO_FUNNEL_EXPOSED` to a nonblank reason. The default gate then refuses every request and WebSocket upgrade.
+The reason is logged once at boot and is never returned to a requester. Clear the variable when the exposure ends;
+restart the Studio whenever it changes. A `Tailscale-Funnel-Request` header also refuses a request or upgrade,
+even when its value is empty. `/healthz` remains available, without child detail for either case.
+These checks apply to the default loopback gate; installed sign-in hooks continue to replace it.
+
 - **Why the Host:** a web page the owner visits can point its own name at 127.0.0.1 (DNS rebinding), but it still sends its own
   `Host`.
 - **Reached another way:** a box reached through an SSH forward on another local port, or a proxy that keeps its public `Host`,
