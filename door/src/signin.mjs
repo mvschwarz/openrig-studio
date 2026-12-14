@@ -22,6 +22,11 @@ export const PASS_COOKIE_KEEP_S = 7 * 86_400;
 const STATE_RE = /^[A-Za-z0-9_-]{43}$/;
 const b64u = (b) => Buffer.from(b).toString("base64url");
 const rand = (n) => b64u(crypto.randomBytes(n));
+const escHtml = (v) =>
+  String(v).replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c],
+  );
 const cookie = (name, value, maxAge) =>
   `${name}=${value}; Max-Age=${Math.max(0, Math.floor(maxAge))}; Path=/; Secure; HttpOnly; SameSite=Lax`;
 export function readCookies(header) {
@@ -336,9 +341,21 @@ export function createSignin(cfg) {
     if (token?.reason === "keys unavailable" || token?.reason === "verifier error")
       return unchecked();
     if (!token?.ok || token.aud !== cfg.clientId) {
-      res.writeHead(403, { ...headers, "content-type": "text/plain; charset=utf-8" });
+      // One action, named: the configured sign-in service's own sign-out (the same place the door's other sign-out failure
+      // points). A fixed page: no script, nothing from the request.
+      const out = `${cfg.issuer}/signed-out?from=studio`,
+        where = new URL(cfg.issuer).host;
+      res.writeHead(403, {
+        ...headers,
+        "content-type": "text/html; charset=utf-8",
+        "content-security-policy":
+          "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      });
       return res.end(
-        "This sign-out link isn't valid here. To sign out, use Sign out on the sign-in service.\n",
+        `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
+          `<title>Sign-out link not valid</title><main style="font:16px system-ui;padding:24px;max-width:36em">` +
+          `<h1 style="font-size:20px">This sign-out link isn't valid here</h1><p>Nothing on this Studio was changed.</p>` +
+          `<p><a href="${escHtml(out)}" style="display:inline-block;min-height:44px;line-height:44px">Sign out at ${escHtml(where)}</a></p></main>\n`,
       );
     }
     const jar = readCookies(req.headers?.cookie),

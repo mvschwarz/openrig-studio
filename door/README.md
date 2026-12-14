@@ -34,8 +34,9 @@ writing an issuer.
 For browser sign-out, an issuer can send the browser to `/.openrig/signin/leave?back=<issuer URL>&lt=<leave token>` on
 the Studio's name. The leave token is a short-lived token the issuer signs for this Studio (typ `openrig-leave+jwt`,
 ES256, checked with the same keys as a pass: the configured issuer, this Studio's client as `aud`, a subject, a nonce,
-at most ten minutes). Without a valid one, nothing is cleared and the door says the link isn't valid, so another page
-can't sign someone out by sending them there. With one, the door clears its pass and pending sign-in cookies in this
+at most ten minutes). Without a valid one, nothing is cleared and the door's page says the link isn't valid, with one
+link: Sign out at the issuer's own sign-out (`<issuer>/signed-out?from=studio`). So another page can't sign someone out
+by sending them there. With one, the door clears its pass and pending sign-in cookies in this
 browser and redirects to `back`. A pass that belongs to someone else, or that was issued after the token (a fresh
 sign-in, then an old leave link from history), is kept, and the return says so (`left=kept`), so the issuer never reports
 it signed out. A pass the door can't judge at that moment is kept too, and the door answers 503 without a return, so the

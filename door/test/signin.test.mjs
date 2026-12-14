@@ -439,6 +439,16 @@ test("another page's leave link signs no one out: no token, or a forged, expired
     assert.equal(r.headers["set-cookie"], undefined, why);
     assert.equal(r.headers.location, undefined, why);
     assert.match(r.body, /isn't valid here/, why);
+    // One named action: the sign-in service's own sign-out, by its host. No script.
+    assert.match(r.headers["content-type"], /^text\/html/, why);
+    assert.match(
+      r.body,
+      /<a href="https:\/\/app\.example\/signed-out\?from=studio"[^>]*>Sign out at app\.example<\/a>/,
+      why,
+    );
+    assert.match(r.body, /Nothing on this Studio was changed\./, why);
+    assert.doesNotMatch(r.body, /<script/i, why);
+    assert.match(r.headers["content-security-policy"], /default-src 'none'/, why);
   }
   const two = res();
   await s.leave(
