@@ -319,7 +319,9 @@ export function createSignin(cfg) {
     const token = lt && typeof cfg.verify?.leave === "function" ? await cfg.verify.leave(lt) : null;
     if (!token?.ok || token.aud !== cfg.clientId) {
       res.writeHead(403, { ...headers, "content-type": "text/plain; charset=utf-8" });
-      return res.end("This sign-out link isn't valid here. To sign out, use Sign out on the sign-in service.\n");
+      return res.end(
+        "This sign-out link isn't valid here. To sign out, use Sign out on the sign-in service.\n",
+      );
     }
     const jar = readCookies(req.headers?.cookie),
       passValue = jar.get(DOOR_COOKIE);
@@ -332,7 +334,11 @@ export function createSignin(cfg) {
       for (const name of jar.keys())
         if (name.startsWith(FLOW_COOKIE_PREFIX)) cleared.push(cookie(name, "", 0));
     }
-    res.writeHead(303, { ...headers, location: back.href, ...(cleared.length ? { "set-cookie": cleared } : {}) });
+    res.writeHead(303, {
+      ...headers,
+      location: back.href,
+      ...(cleared.length ? { "set-cookie": cleared } : {}),
+    });
     return res.end();
   }
   /** Same-origin sign-out: end this person's sessions at the issuer (its Studio sign-out back-channel), then clear the local cookie. */

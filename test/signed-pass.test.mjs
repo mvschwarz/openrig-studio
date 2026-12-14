@@ -1400,12 +1400,30 @@ test("a leave token is checked with the same keys but is never a pass, and a pas
   const iss = await issuer(t),
     verify = verifierFor(iss);
   const leave = (over = {}) =>
-    iss.sign({ alg: "ES256", typ: LEAVE_TYP, kid: "k1" }, { iss: iss.url, aud: CLIENT, sub: OWNER, iat: nowS() - 5, exp: nowS() + 595, jti: "n1", ...over });
+    iss.sign(
+      { alg: "ES256", typ: LEAVE_TYP, kid: "k1" },
+      {
+        iss: iss.url,
+        aud: CLIENT,
+        sub: OWNER,
+        iat: nowS() - 5,
+        exp: nowS() + 595,
+        jti: "n1",
+        ...over,
+      },
+    );
   const ok = await verify.leave(leave());
-  assert.deepEqual({ ...ok, iat: typeof ok.iat, exp: typeof ok.exp }, { ok: true, via: "leave", aud: CLIENT, sub: OWNER, iat: "number", exp: "number" });
+  assert.deepEqual(
+    { ...ok, iat: typeof ok.iat, exp: typeof ok.exp },
+    { ok: true, via: "leave", aud: CLIENT, sub: OWNER, iat: "number", exp: "number" },
+  );
   assert.equal((await verify(leave())).reason, "not a pass");
   assert.equal((await verify.leave(iss.pass())).reason, "not a leave token");
-  assert.equal((await verify.leave(leave({ exp: nowS() + 3600 }))).reason, "lifetime", "at most ten minutes");
+  assert.equal(
+    (await verify.leave(leave({ exp: nowS() + 3600 }))).reason,
+    "lifetime",
+    "at most ten minutes",
+  );
   assert.equal((await verify.leave(leave({ aud: "another-client" }))).reason, "audience");
   assert.equal((await verify.leave(leave({ jti: "" }))).reason, "unverifiable");
   const p = await verify(iss.pass({ iat: nowS() - 100 }));
