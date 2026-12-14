@@ -275,8 +275,11 @@ export function createSignin(cfg) {
   /** The issuer's sign-out window leaving this Studio: GET /.openrig/signin/leave?back=<issuer>/signout/return?t=…&lt=…
    * Clears this door's own cookies only on the issuer's leave token for THIS client (verify.leave), so no other page can sign the person
    * out by sending them here. With a live pass, only that person's, and only a pass issued no later than the token: an old leave link
-   * opened after a fresh sign-in (history, Back) never clears the new pass. No pass, or one that no longer verifies: cleared (nothing
-   * usable is lost). A missing or bad token clears nothing and says so; the issuer's window then shows this Studio as not reached.
+   * opened after a fresh sign-in (history, Back) never clears the new pass; a kept pass is reported (left=kept). No pass, or one that
+   * is definitively invalid or expired: cleared (nothing usable is lost). A pass the door can't check now (keys unavailable): kept, and
+   * no return, so the issuer reads not reached. A missing or bad token clears nothing and says so.
+   * Known limit: the keep decision is made on the cookie this request carried. If another tab completes a sign-in while this leave is in
+   * flight, the response's Max-Age=0 can remove that newer pass too (cookies are replaced by name; RFC 6265 4.1.1): sign in again.
    * Never calls the issuer. */
   async function leave(req, res) {
     const headers = {
@@ -316,7 +319,20 @@ export function createSignin(cfg) {
       res.writeHead(400, headers);
       return res.end();
     }
+    // The door couldn't check (its issuer keys unavailable): nothing is cleared, and no return goes back, so the issuer's window reads
+    // this Studio as not reached and offers Retry. Only a pass that is absent, or definitively invalid or expired, is ever cleared.
+    const unchecked = () => {
+      res.writeHead(503, {
+        ...headers,
+        "content-type": "text/plain; charset=utf-8",
+        "retry-after": "30",
+      });
+      return res.end(
+        "This Studio couldn't check its sign-in just now, so nothing was changed. Try signing out again in a moment.\n",
+      );
+    };
     const token = lt && typeof cfg.verify?.leave === "function" ? await cfg.verify.leave(lt) : null;
+    if (token?.reason === "keys unavailable") return unchecked();
     if (!token?.ok || token.aud !== cfg.clientId) {
       res.writeHead(403, { ...headers, "content-type": "text/plain; charset=utf-8" });
       return res.end(
@@ -326,6 +342,7 @@ export function createSignin(cfg) {
     const jar = readCookies(req.headers?.cookie),
       passValue = jar.get(DOOR_COOKIE);
     const pass = passValue && passValue.length <= 8192 ? await cfg.verify(passValue) : null;
+    if (pass && !pass.ok && pass.reason === "keys unavailable") return unchecked();
     // A live pass the window isn't signing out (another subject's, or one issued after the token: a later sign-in) is kept, and the
     // return says so (left=kept), so the issuer shows this Studio as still signed in, never as signed out. Milliseconds order the two
     // when both carry them; a pass without them is compared in whole seconds.

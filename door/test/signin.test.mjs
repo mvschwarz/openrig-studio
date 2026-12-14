@@ -378,13 +378,16 @@ const passJwt = (over = {}) =>
     exp: T() + 3600,
     ...over,
   });
-async function leaveSignin() {
+async function leaveSignin({ fetchImpl, now } = {}) {
   const { createPassVerifier } = await import("../../lib/signed-pass/verifier.mjs");
   const verify = createPassVerifier({
     issuer: "https://app.example",
     aud: "stc123",
     jwksUrl: "https://app.example/oidc/jwks",
-    fetchImpl: async () => ({ ok: true, headers: { get: () => null }, json: async () => jwks }),
+    fetchImpl:
+      fetchImpl ??
+      (async () => ({ ok: true, headers: { get: () => null }, json: async () => jwks })),
+    ...(now ? { now } : {}),
   });
   return signin({ verify });
 }
@@ -596,4 +599,89 @@ test("leave refuses ambiguous return parameters before clearing cookies", async 
   );
   assert.equal(r.status, 400);
   assert.equal(r.headers["set-cookie"], undefined);
+});
+
+test("a pass the door can't check now (keys unavailable) is kept and the Studio reads not reached: no Set-Cookie, no return", async () => {
+  // The leave token's key (iss1) is cached; the pass is signed with a rotated key (iss2) the door hasn't seen; the keys fetch then fails.
+  const rotated = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  let clock = Date.now(),
+    up = true;
+  const { s } = await leaveSignin({
+    now: () => clock,
+    fetchImpl: async () => {
+      if (!up) throw new Error("issuer keys unreachable");
+      return { ok: true, headers: { get: () => null }, json: async () => jwks };
+    },
+  });
+  const warm = res();
+  await s.leave(leaveReq({ back: issuerLeaveBack, lt: lt() }), warm);
+  assert.equal(warm.status, 303, "the leave key is cached");
+  clock += 60_000;
+  up = false;
+  const newer = jwt(
+    "openrig-studio+jwt",
+    {
+      iss: "https://app.example",
+      aud: "stc123",
+      sub: "person-1",
+      email: "p@example.com",
+      access: "owner",
+      workspace: "full",
+      epoch: "e".repeat(22),
+      jti: "j9",
+      iat: T() - 10,
+      exp: T() + 3600,
+    },
+    rotated.privateKey,
+    "iss2",
+  );
+  const r = res();
+  await s.leave(leaveReq({ back: issuerLeaveBack, lt: lt() }, "__Host-orc_door=" + newer), r);
+  assert.equal(r.status, 503);
+  assert.equal(r.headers["set-cookie"], undefined, "kept");
+  assert.equal(r.headers.location, undefined, "no return, so no success");
+  assert.match(r.body, /couldn't check its sign-in/);
+});
+test("signed timestamps must agree: a leave token or pass whose ims isn't its iat's second is refused, never used to order", async () => {
+  const { s } = await leaveSignin();
+  const t = T() - 30;
+  const bad = res();
+  await s.leave(
+    leaveReq(
+      { back: issuerLeaveBack, lt: lt({ iat: t, ims: (t + 5) * 1000 }) },
+      "__Host-orc_door=" + passJwt(),
+    ),
+    bad,
+  );
+  assert.equal(bad.status, 403);
+  assert.equal(bad.headers["set-cookie"], undefined);
+  // A pass with a mismatched ims is definitively invalid: it can't be used, so it is cleared.
+  const odd = res();
+  await s.leave(
+    leaveReq({ back: issuerLeaveBack, lt: lt() }, "__Host-orc_door=" + passJwt({ iat: t, ims: t })),
+    odd,
+  );
+  assert.equal(odd.status, 303);
+  assert.equal(odd.headers["set-cookie"].length, 1);
+});
+test("known limit, pinned: a sign-in completed in another tab while a leave is in flight can be signed out too", async () => {
+  // The leave request carries old pass A; before its response lands, another tab's callback stores pass B. Cookies are replaced by
+  // name (RFC 6265 4.1.1), so the late Max-Age=0 removes B. The README and PR say so; the person signs in again.
+  const { s } = await leaveSignin();
+  const r = res();
+  await s.leave(
+    leaveReq({ back: issuerLeaveBack, lt: lt() }, "__Host-orc_door=" + passJwt({ iat: T() - 600 })),
+    r,
+  );
+  const jar = new Map([["__Host-orc_door", "pass-B-from-the-other-tab"]]);
+  for (const c of r.headers["set-cookie"] ?? []) {
+    const [pair] = c.split(";"),
+      name = pair.slice(0, pair.indexOf("="));
+    if (/Max-Age=0/.test(c)) jar.delete(name);
+  }
+  assert.equal(
+    jar.has("__Host-orc_door"),
+    false,
+    "current behaviour: the newer pass from the other tab is gone",
+  );
 });

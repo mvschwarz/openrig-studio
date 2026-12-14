@@ -1455,7 +1455,7 @@ test("leave tokens and passes carry their issue milliseconds when given, and a l
         ...over,
       },
     );
-  const ms = nowS() * 1000 - 4321;
+  const ms = (nowS() - 5) * 1000 + 321;
   assert.equal((await verify.leave(leave({ ims: ms }))).ims, ms);
   assert.deepEqual((await verify.leave(leave({ subs: [OWNER, COLLEAGUE] }))).subs, [
     OWNER,
@@ -1463,5 +1463,21 @@ test("leave tokens and passes carry their issue milliseconds when given, and a l
   ]);
   assert.equal((await verify.leave(leave({ subs: [COLLEAGUE] }))).ok, false, "subs without sub");
   assert.equal((await verify.leave(leave({ ims: 1.5 }))).ok, false, "ims must be a whole number");
-  assert.equal((await verify(iss.pass({ ims: ms }))).ims, ms);
+  assert.equal((await verify(iss.pass({ iat: nowS() - 5, ims: ms }))).ims, ms);
+});
+
+test("ims must agree with iat to the second, on passes and leave tokens", async (t) => {
+  const iss = await issuer(t),
+    verify = verifierFor(iss);
+  const at = nowS() - 5;
+  const leave = (over = {}) =>
+    iss.sign(
+      { alg: "ES256", typ: LEAVE_TYP, kid: "k1" },
+      { iss: iss.url, aud: CLIENT, sub: OWNER, iat: at, exp: at + 600, jti: "n1", ...over },
+    );
+  assert.equal((await verify.leave(leave({ ims: at * 1000 + 999 }))).ok, true);
+  assert.equal((await verify.leave(leave({ ims: (at + 1) * 1000 }))).ok, false);
+  assert.equal((await verify.leave(leave({ ims: at }))).ok, false, "seconds in the ms field");
+  assert.equal((await verify(iss.pass({ iat: at, ims: at * 1000 + 1 }))).ims, at * 1000 + 1);
+  assert.equal((await verify(iss.pass({ iat: at, ims: (at - 1) * 1000 }))).ok, false);
 });

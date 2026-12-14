@@ -37,9 +37,17 @@ ES256, checked with the same keys as a pass: the configured issuer, this Studio'
 at most ten minutes). Without a valid one, nothing is cleared and the door says the link isn't valid, so another page
 can't sign someone out by sending them there. With one, the door clears its pass and pending sign-in cookies in this
 browser and redirects to `back`. A pass that belongs to someone else, or that was issued after the token (a fresh
-sign-in, then an old leave link from history), is kept. The return must use HTTPS on the configured issuer's origin,
-with the exact `/signout/return` path and one `t` continuation parameter. Leave makes no issuer request and does not
-end sessions on other browsers or devices.
+sign-in, then an old leave link from history), is kept, and the return says so (`left=kept`), so the issuer never reports
+it signed out. A pass the door can't check at that moment (its issuer keys unavailable) is kept too, and the door answers
+503 without a return, so the issuer shows this Studio as not reached; only an absent pass or a definitively invalid or
+expired one is cleared. Passes and leave tokens may carry `ims`, their issue time in milliseconds from the issuer's one
+clock (it must agree with `iat`); the door orders a pass against a token by it, else by whole seconds. The return must use
+HTTPS on the configured issuer's origin, with the exact `/signout/return` path and one `t` continuation parameter. Leave
+makes no issuer request and does not end sessions on other browsers or devices.
+
+Known limit: the door decides from the cookie the leave request carried. If a sign-in completes in another tab while a
+sign-out is in flight, that newer pass can be signed out too (cookies are replaced by name). Sign in again. A leave token
+is a short-lived bearer link (at most ten minutes), not single-use.
 
 ## What it needs
 
