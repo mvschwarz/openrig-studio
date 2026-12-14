@@ -104,7 +104,7 @@ test("emitted surface targets the contract version and only stable endpoints", (
   assert.equal(run(["my-surface", "--dir", dir]).code, 0);
   const { html } = emitted(dir, "my-surface");
 
-  assert.match(html, /const TARGET_CONTRACT = "0\.1"/);
+  assert.match(html, /const TARGET_CONTRACT = "1\.0"/);
   // An ALLOWLIST, so a new endpoint has to be admitted deliberately rather than
   // drifting into every scaffolded surface. `/api/drive` was added when the
   // scaffolder became drivable: it is stable in contract/drive.md, and this guard
@@ -273,7 +273,7 @@ test("a driven 'say' stays on screen when the same op also refreshes", async () 
     fetch: async (url) => ({
       json: async () =>
         url === "/api/contract"
-          ? { contractVersion: "0.1.0", capabilities: ["observe.factory-state", "stream.events"] }
+          ? { contractVersion: "1.0", capabilities: ["observe.factory-state", "stream.events"] }
           : {
               ok: true,
               rig: "my-rig",
@@ -296,6 +296,12 @@ test("a driven 'say' stays on screen when the same op also refreshes", async () 
   };
   vm.createContext(ctx);
   vm.runInContext(`(async () => {${code}})()`, ctx);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.match(
+    nodes["#content"].innerHTML,
+    /my-rig/,
+    "the generated surface boots on contract 1.0",
+  );
   assert.equal(typeof apply, "function", "the page adopted the drive helper");
   await apply({ say: "pulling the latest state", refresh: true });
   assert.equal(nodes["#said"].textContent, "pulling the latest state");

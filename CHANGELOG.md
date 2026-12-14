@@ -1,0 +1,23 @@
+# Changes
+
+## 0.9.0-pre.5
+
+Admission is the only access boundary in Studio. Every admitted identity can use terminals, the Desktop and shared views.
+The legacy `access` and `workspace` fields remain as optional labels for attribution; they no longer restrict facilities.
+Signed passes may omit these labels. The door includes every admitted role in the people list.
+Signature, audience, expiry, session, origin and private-socket checks remain in place to keep outside requests out.
+
+Contract **1.0** replaces 0.1 for the stable signed-pass shape and error changes; the package remains `0.9.0-pre.5`.
+The verifier retires `workspace access missing` and `workspace authorization missing`. Its `access` and `workspace`
+response fields remain present as a string or `null`; update consumers that assumed a required enum. Deploy the
+new verifier before an issuer omits these claims, since a 0.1 verifier still requires them.
+
+The door's people-list entries are `{ email, role?: string, state: "admitted" | "pending" }`. `role` is optional,
+may be any string of at most 80 characters, and never filters the list. Invalid emails or states are omitted.
+The local `not_for_reviewers` refusal is retired; the other admission and issuer failure responses remain.
+
+Task-view input is available only when the daemon explicitly reports boolean `readOnly: false`. Verified viewers
+with an absent, null, non-boolean or true flag stay watch-only. The SDK always sends an explicit boolean to the page.
+
+Floor and newly generated surfaces target contract 1.0. Studio ownership detection recognizes both existing 0.x installations
+and current 1.x runtimes, retaining its runtime-name, capability and directory checks.

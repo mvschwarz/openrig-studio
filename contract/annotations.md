@@ -1,6 +1,6 @@
 # Annotations — marking up a surface that knows nothing about it
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 Everything here is **opt-in and additive**. A surface that does nothing behaves
 exactly as it did before this document existed — including being fully

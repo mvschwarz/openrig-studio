@@ -33,8 +33,11 @@ jobs:
       - run: npm run check:comments
       - run: npm test
       - run: npm pack --dry-run
-      # The door is its own package, on the published @openrig/studio it names (door/package.json); its tests run here too.
-      - run: npm install --no-audit --no-fund
+      # Test the door against this checkout's SDK, including a prerelease that is not published yet.
+      - run: |
+          mkdir -p "$RUNNER_TEMP/door-sdk"
+          npm pack --ignore-scripts --pack-destination "$RUNNER_TEMP/door-sdk"
+      - run: npm install --no-save --package-lock=false --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP"/door-sdk/*.tgz
         working-directory: door
       - run: npm test
         working-directory: door

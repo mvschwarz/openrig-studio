@@ -153,7 +153,7 @@ test("zero-config: the rail is preserved and Floor serves the current explicit d
   );
 });
 
-test("zero-config: the contract answer is additive — one field gained, none lost, version unmoved", async (t) => {
+test("zero-config: existing fields survive the documented contract major change", async (t) => {
   const before = await boot(fromHistory(BASELINE));
   t.after(() => before.stop());
   const after = await boot(fromWorkingTree());
@@ -187,11 +187,14 @@ test("zero-config: the contract answer is additive — one field gained, none lo
     );
   }
 
-  assert.equal(
-    a.contractVersion,
-    b.contractVersion,
-    "contractVersion moved for an additive change",
-  );
+  // This historical baseline predates signed-pass admission. Its stable claim/error changes move the global contract
+  // to 1.0 even though the zero-config response fields stay additive. Keep the field controls, and compare the live
+  // version with this edition's contract instead of forbidding every future documented version change.
+  const declared = fs
+    .readFileSync(path.join(REPO, "contract/contract-meta.md"), "utf8")
+    .match(/^contractVersion: (\d+\.\d+)$/m)?.[1];
+  assert.ok(declared, "this edition declares a contract version");
+  assert.equal(a.contractVersion, declared, "the current runtime reports this edition's contract");
   // GAINING a capability is additive and is the whole point of the field; LOSING
   // one breaks every consumer that gates on it. This compared them for equality,
   // which reads as strictness and is actually a rule that no feature may ever be

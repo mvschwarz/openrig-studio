@@ -117,10 +117,10 @@ app also produces.
 ## Versions: the package and the contract move separately
 
 The package version and the **contract version** are different numbers on purpose and you will
-trip on it once. The contract is **0.1**; the package is well past that and still moving.
+trip on it once. The contract is **1.0**; the package moves independently.
 Additive changes — new fields, new routes, the consumer-surface seam, the agent primitives — bump
-the package and leave `contractVersion` alone. A surface built on stable items of contract 0.1
-keeps working across package minors.
+the package and leave `contractVersion` alone. A surface built on stable items of contract 1.0
+keeps working across package minors within the same contract major.
 
 **The package number is deliberately not written here.** It moves every release, a number in prose
 goes stale the moment it ships, and a doc that is confidently wrong about a version teaches the

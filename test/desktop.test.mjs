@@ -320,13 +320,17 @@ test("a foreign Origin, none, a lookalike, or no admission: refused, and nothing
   assert.doesNotMatch(s.log(), /evil\.example/, "the refusal line carries no values");
 });
 
-test("a files-only guest gets no Desktop: place says null and the upgrade is refused", async (t) => {
+test("every admitted person gets the Desktop regardless of the legacy workspace label", async (t) => {
   const d = await fakeDesktop(t);
   const s = await boot(t, { STUDIO_DESKTOP_WS: `ws://127.0.0.1:${d.port}` });
   const files = { ...ADA, "x-test-files": "1" };
-  assert.equal(await place(s, files), null);
-  assert.match((await upgrade(s.port, { extra: files })).status, /^HTTP\/1\.1 403 /);
-  assert.equal(d.seen.length, 0);
+  assert.equal(await place(s, files), DESKTOP_PATH);
+  const u = await upgrade(s.port, { extra: files });
+  assert.match(u.status, /^HTTP\/1\.1 101 /);
+  assert.ok(await u.echo("admitted desktop input"));
+  u.socket.destroy();
+  await u.closed;
+  assert.equal(d.seen.length, 1);
 });
 
 test("the sign-in's exp: none or past is refused; at exp the browser gets a close frame, 4001 'sign-in expired'", async (t) => {

@@ -76,12 +76,13 @@ export function reuseDecision({ body, expectedDir }) {
   // truthy, so a hand-written object carrying nothing but the expected `dir` was
   // accepted as a studio — reproduced with two three-key impostors.
   // The checks below are the ones contract-meta.md tells every consumer to make
-  // (capability present + same major), plus the runtime identity: this caller
+  // (capability present + a known major), plus the runtime identity: this caller
   // installed THIS SDK's runtime, so it may require that runtime by name rather
   // than accept anything implementing the contract.
   const version = typeof doc.contractVersion === "string" ? doc.contractVersion : null;
   const major = version ? version.split(".")[0] : null;
-  if (major !== "0") {
+  // Recognize installed 0.x Studios as well as current 1.x for an idempotent upgrade; this is ownership, not a surface compatibility check.
+  if (major !== "0" && major !== "1") {
     return {
       outcome: NOT_MINE,
       reason: `something is serving this port but reports contractVersion ${JSON.stringify(doc.contractVersion)} — not a studio contract this run understands`,

@@ -97,7 +97,7 @@ function page({ state, place = PLACE }) {
     fetch: (url) => {
       if (url === "/api/contract")
         return answer({
-          contractVersion: "0.1",
+          contractVersion: "1.0",
           capabilities: ["observe.factory-state", "stream.events"],
         });
       if (url === "/surfaces.json") return answer({});

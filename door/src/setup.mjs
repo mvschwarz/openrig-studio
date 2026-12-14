@@ -200,8 +200,8 @@ export function exposure({ config, ts, coreBind, studioUrl = null }) {
 }
 
 // ---- the Studio behind the door -------------------------------------------------------------------------------------------------------------
-/** The oldest Apps that works behind a door: before 0.2.109 Apps take any loopback request as the owner, and behind a door every request is
- *  one; 0.2.109 refuses the Studio's own Files reads. */
+/** The oldest Apps that works behind a door: earlier Apps trust loopback requests without checking sign-in and lose attribution;
+ *  0.2.109 refuses the Studio's own Files reads. */
 export const APPS_FLOOR = "0.2.110";
 const parts = (v) =>
   String(v ?? "")
@@ -253,7 +253,7 @@ export function studioEnvProblems(env) {
   const out = [];
   if (env.STUDIO_LOCAL_OWNER)
     out.push(
-      "STUDIO_LOCAL_OWNER is set: behind a door it would make every admitted person the owner. Remove it.",
+      "STUDIO_LOCAL_OWNER is set: it would admit requests that bypass the door without checking their sign-in. Remove it.",
     );
   if (String(env.STUDIO_PROFILE ?? "") === "customer")
     out.push(

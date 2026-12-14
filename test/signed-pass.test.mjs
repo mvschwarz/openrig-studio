@@ -166,6 +166,25 @@ test("a valid pass verifies to the documented shape; the header is the only plac
   );
 });
 
+test("admission ignores role and workspace labels, including absent or unknown claims", async (t) => {
+  const iss = await issuer(t),
+    verify = verifierFor(iss);
+  for (const labels of [
+    { access: undefined, workspace: undefined },
+    { access: "collaborator", workspace: "files" },
+    { access: "evaluator", workspace: "full" },
+    { access: "admin", workspace: "some" },
+    { access: null, workspace: null },
+  ]) {
+    const v = await verify(iss.pass(labels));
+    assert.equal(v.ok, true, JSON.stringify(labels));
+    assert.equal(v.access, typeof labels.access === "string" ? labels.access : null);
+    assert.equal(v.workspace, typeof labels.workspace === "string" ? labels.workspace : null);
+    assert.equal(v.email, "owner@example.invalid");
+    assert.equal(v.session, EPOCH_A);
+  }
+});
+
 test("every refusal is a word from the closed set, and a pass's own bad epoch is a bad claim", async (t) => {
   const iss = await issuer(t),
     verify = verifierFor(iss),
@@ -187,8 +206,6 @@ test("every refusal is a word from the closed set, and a pass's own bad epoch is
     ["not yet valid", iss.pass({ iat: nowS() + 600, exp: nowS() + 3600 })],
     ["lifetime", iss.pass({ iat: nowS(), exp: nowS() + 9 * 3600 })],
     ["unverifiable", iss.pass({ email: "not-an-email" })],
-    ["workspace access missing", iss.pass({ access: "admin" })],
-    ["workspace authorization missing", iss.pass({ workspace: "some" })],
   ];
   for (const [reason, token] of cases) {
     const v = await verify(token);

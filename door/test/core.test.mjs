@@ -56,22 +56,52 @@ test("the Studio's current address from Core's health; not ready or not loopback
 });
 
 test("a Core that names its loopback child as upstream is followed, and url (the person's address, the door's own origin) is never used", async () => {
-  let studio = { state: "ready", url: "https://room.example.ts.net", upstream: "http://127.0.0.1:22025", ...SAFE };
-  const r = coreStudioUpstream({ daemonUrl: "http://127.0.0.1:7433", fetchImpl: async (...a) => health(studio)(...a) });
+  let studio = {
+    state: "ready",
+    url: "https://room.example.ts.net",
+    upstream: "http://127.0.0.1:22025",
+    ...SAFE,
+  };
+  const r = coreStudioUpstream({
+    daemonUrl: "http://127.0.0.1:7433",
+    fetchImpl: async (...a) => health(studio)(...a),
+  });
   assert.equal(await r(), "http://127.0.0.1:22025");
   // The child moved to another port: followed after a forget, as before.
-  studio = { ...studio, upstream: "http://127.0.0.1:22031" }; r.forget();
+  studio = { ...studio, upstream: "http://127.0.0.1:22031" };
+  r.forget();
   assert.equal(await r(), "http://127.0.0.1:22031");
   // A Core that names no upstream behind a door (the person's address only) is refused, never sent to the door itself.
-  studio = { state: "ready", url: "https://room.example.ts.net", ...SAFE }; r.forget();
+  studio = { state: "ready", url: "https://room.example.ts.net", ...SAFE };
+  r.forget();
   await assert.rejects(r(), /Core has no ready Studio/);
   // A non-loopback upstream is refused too, even when url is loopback.
-  studio = { state: "ready", url: "http://127.0.0.1:22025", upstream: "http://10.0.0.5:22025", ...SAFE }; r.forget();
+  studio = {
+    state: "ready",
+    url: "http://127.0.0.1:22025",
+    upstream: "http://10.0.0.5:22025",
+    ...SAFE,
+  };
+  r.forget();
   await assert.rejects(r(), /Core has no ready Studio/);
   // With upstream named, a Studio not set up for the door, or on Apps before the floor, is still refused.
-  studio = { state: "ready", url: "https://room.example.ts.net", upstream: "http://127.0.0.1:22025", mode: "local", apps: { version: "0.2.110" } }; r.forget();
+  studio = {
+    state: "ready",
+    url: "https://room.example.ts.net",
+    upstream: "http://127.0.0.1:22025",
+    mode: "local",
+    apps: { version: "0.2.110" },
+  };
+  r.forget();
   await assert.rejects(r(), (e) => e.constructor.name === "UnsafeStudio");
-  studio = { state: "ready", url: "https://room.example.ts.net", upstream: "http://127.0.0.1:22025", mode: "door", apps: { version: "0.2.100" } }; r.forget();
+  studio = {
+    state: "ready",
+    url: "https://room.example.ts.net",
+    upstream: "http://127.0.0.1:22025",
+    mode: "door",
+    apps: { version: "0.2.100" },
+  };
+  r.forget();
   await assert.rejects(r(), (e) => e.constructor.name === "UnsafeStudio");
 });
 

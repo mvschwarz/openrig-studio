@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/mvschwarz/openrig-studio/blob/main/contract/surface-row.schema.json",
-  "title": "openrig studio — surface manifest row (contract v0.1)",
-  "description": "One row in surfaces.json surfaces[]. Stability: fields marked x-stability 'stable' change only additively while the contract is 0.x; 'provisional' fields may change with a minor bump. The runtime validates warn-first: rows failing required checks are excluded from the served rail and named in GET /api/contract manifest.errors[]; unknown fields are warnings, never errors.",
+  "title": "openrig studio — surface manifest row (contract v1.0)",
+  "description": "One row in surfaces.json surfaces[]. Stability: fields marked x-stability 'stable' change only additively within a major contract version; 'provisional' fields may change with a minor bump. The runtime validates warn-first: rows failing required checks are excluded from the served rail and named in GET /api/contract manifest.errors[]; unknown fields are warnings, never errors.",
   "type": "object",
   "required": ["id", "name"],
   "oneOf": [

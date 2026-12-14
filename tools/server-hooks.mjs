@@ -22,8 +22,8 @@ import { pathToFileURL } from "node:url";
 export const isHealth = (req, url) =>
   url.pathname === "/healthz" && (req.method === "GET" || req.method === "HEAD");
 
-// The person a request was admitted as. `workspace` is what they may see ("full", or "files" for a
-// files-only guest); `access` is their role. `exp`, `session` and `sessions` let long-lived tunnels
+// The identity a request was admitted as. `workspace` and `access` are optional labels,
+// never permission inputs: all admitted identities have the same facilities. `exp`, `session` and `sessions` let long-lived tunnels
 // close when that person's sign-in ends (see contract/server-hooks.md).
 export const LOCAL_OWNER = Object.freeze({ workspace: "full", access: "owner" });
 

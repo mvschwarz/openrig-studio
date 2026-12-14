@@ -162,7 +162,7 @@ function page(states) {
       if (url === "/api/contract")
         return Promise.resolve({
           json: async () => ({
-            contractVersion: "0.1",
+            contractVersion: "1.0",
             capabilities: ["observe.factory-state", "stream.events"],
           }),
         });

@@ -1,6 +1,6 @@
 # Server hooks: who may use a Studio
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 A Studio (`tools/studio.mjs`) owns one origin. By default it answers **only this computer**. A deployment that admits people
 another way, such as a sign-in in front of a hosted box, installs **server hooks**: one module that decides every request and
@@ -113,8 +113,8 @@ It returns:
 
 | Field | Meaning |
 |---|---|
-| `workspace` | `"full"`, or `"files"` for a files-only guest. A files-only guest gets no terminals and no upgrades |
-| `access` | `"owner"`, `"collaborator"`, `"evaluator"`, or `null` |
+| `workspace` | Optional string label or `null`; never a permission input |
+| `access` | Optional string label or `null`, retained for attribution; never a permission input |
 | `email` | Optional, for log lines |
 | `exp`, `session`, `sessions` | Optional. They let a long-lived tunnel close when this person's sign-in ends: `sessions` is `{ check(epoch), register(epoch, onClose) → unregister }` |
 
@@ -216,7 +216,7 @@ Studio reads its settings **only when an admission hook is installed**; a loopba
 - **The target:** `STUDIO_DESKTOP_SOCKET=/abs/path` (websockify on a Unix socket owned by the Studio's user, mode `0600`;
   preferred) or `STUDIO_DESKTOP_WS=ws://127.0.0.1:<port>[/path]` (loopback TCP). One fixed target: nothing in the request
   chooses it. An invalid value turns the Desktop off, and the boot log says why.
-- **Who:** any admitted person who isn't files-only, whatever their `access` (the SDK doesn't narrow by role; admission
+- **Who:** any admitted identity, regardless of its `access` or `workspace` labels (the SDK doesn't narrow by role; admission
   decides who is admitted). `/api/studio/place` answers `desktop: "/desktop/ws"` only then, and
   only while the target is ready: a socket must exist, be owned by the Studio's user, and have no group or other access; a
   TCP target must accept a connection, found by one connect of at most 300 ms whose answer is kept for 2 s (a plain
@@ -245,8 +245,7 @@ proxied and its WebSocket tunnelled the same way as the Desktop's.
 | `/agents/watch/`, `/agents/watch/ws` | `STUDIO_AGENTS_WATCH_SOCKET` | `-a -b /agents/watch -- node tools/herdr-tile.mjs watch` (no `-W`: read-only) |
 | `/agents/type/`, `/agents/type/ws` | `STUDIO_AGENTS_TYPE_SOCKET` | `-a -W -b /agents/type -- node tools/herdr-tile.mjs type` |
 
-- **Who:** any admitted person who isn't files-only, whatever their `access`. A files-only guest gets `403` on the pages and
-  the agents API, and its upgrades are refused. `/api/studio/place` answers `terminal`, `team` and `agents: { watch, type }` only
+- **Who:** any admitted identity, regardless of its `access` or `workspace` labels. `/api/studio/place` answers `terminal`, `team` and `agents: { watch, type }` only
   then, each only while its socket is ready (a socket owned by the Studio's user, no group or other access); `terminals` gives
   each route's `state` and `reason`.
 - **The socket:** one fixed path per route, absolute and at most 100 bytes. An invalid value turns that route off, and the boot
@@ -263,7 +262,7 @@ proxied and its WebSocket tunnelled the same way as the Desktop's.
   an executable), fresh on each call. A read that fails is `503`, never an empty list. `STUDIO_RIG_NAME` adds each seat's
   session name. `?view=qitem:<id>` (the only parameter) reads one task's agents from the OpenRig daemon at
   `STUDIO_AGENTS_DAEMON` (`http://127.0.0.1:<port>`, loopback only), with the bearer from `STUDIO_AGENTS_DAEMON_TOKEN_FILE` (a
-  file owned by the Studio's user, mode `0600`) when one is set. A terminal id is listed only for a viewer the daemon has verified.
+  file owned by the Studio's user, mode `0600`) when one is set. A terminal id is listed only for a viewer the daemon has verified. Each such member carries an explicit `readOnly` boolean: it is `false` only when the daemon reports boolean `false`; absent, null, non-boolean and true values are watch-only.
 - **`POST /api/agents/ensure`:** asks the daemon to ensure a task member's viewer. The `Origin` must be one of
   `SIGNIN_ORIGINS`; the body is JSON (`415` otherwise) of at most 4096 bytes (`413`), exactly
   `{ view, member: { hostId, nodeId }, expectedPlan }` (`400 body_invalid` otherwise). The daemon's answer comes back as it gave
@@ -342,11 +341,11 @@ meta.
 `test/seat-terminal.test.mjs`: the seat socket's folder and mode, no TCP listener, the frame rule, the loopback Origin rule,
 and, behind hooks, closing at `exp` and when the session ends.
 
-`test/desktop.test.mjs`: the Desktop is off without hooks; with a hook, Origin, files-only, expiry and session closing, and
+`test/desktop.test.mjs`: the Desktop is off without hooks; with a hook, Origin, label-independent admission, expiry and session closing, and
 place following readiness for a socket and a TCP target.
 
 `test/hosted-terminals.test.mjs`: the hosted routes and the agents API are off without hooks (the local terminal still serves);
-with a hook, the page and WebSocket checks, files-only, expiry, session closing, readiness, the agents routes' arguments, the
+with a hook, the page and WebSocket checks, label-independent admission, expiry, session closing, readiness, the agents routes' arguments, the
 Herdr list, task views and ensure. `test/herdr-tile.test.mjs` and `test/original-terminal.test.mjs`: the agents wrapper.
 
 `test/project-app-server.test.mjs`: project apps are off without admission (the function, the loader and the command line);

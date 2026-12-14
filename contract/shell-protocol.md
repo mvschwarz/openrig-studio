@@ -1,6 +1,6 @@
 # The shell protocol — lifecycle, URL rules, and the postMessage API
 
-contractVersion: 0.1
+contractVersion: 1.0
 
 The shell (`/`, served from `app/shell.html`) is the hallway: a rail of
 surfaces on the left, a stage that hosts one surface at a time in an iframe,

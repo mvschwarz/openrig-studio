@@ -1,4 +1,4 @@
-// Fixed command behind the owner-only /team ttyd. No browser arguments or launch/open operation.
+// Fixed command behind the /team ttyd. No browser arguments or launch/open operation.
 import fs from "node:fs";
 import path from "node:path";
 import { createHash } from "node:crypto";

@@ -7,7 +7,7 @@
     "openrig-door": "bin/openrig-door.mjs"
   },
   "dependencies": {
-    "@openrig/studio": "0.9.0-pre.3"
+    "@openrig/studio": "0.9.0-pre.5"
   },
   "files": [
     "bin/",
