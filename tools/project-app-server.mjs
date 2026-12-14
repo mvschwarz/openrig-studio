@@ -14,13 +14,13 @@
 //   node tools/project-app-server.mjs --hooks /abs/hooks.mjs --app <id> --root /abs/app/folder \
 //     --origin https://app.example [--studio-origin https://studio.example] \
 //     [--auth-binding /abs/binding.json] [--port 8893]
-import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 import { serveProjectApp } from "./project-app-assets.mjs";
 import { refuseUpgrade } from "./server-hooks.mjs";
+import { createHttpServer } from "./http-server.mjs";
 
 const LOCAL_NAMES = ["127.0.0.1", "localhost", "[::1]"];
 const APP_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -102,7 +102,7 @@ export function createProjectAppServer({ root, app, origin, studioOrigin = null,
       .then(fn)
       .catch(() => fail());
 
-  const server = http.createServer((req, res) => {
+  const server = createHttpServer((req, res) => {
     if (req.headers.host !== u.host) return plain(res, 421);
     let url;
     try {
