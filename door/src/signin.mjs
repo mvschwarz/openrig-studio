@@ -341,9 +341,10 @@ export function createSignin(cfg) {
     if (token?.reason === "keys unavailable" || token?.reason === "verifier error")
       return unchecked();
     if (!token?.ok || token.aud !== cfg.clientId) {
-      // One action, named: the configured sign-in service's own sign-out (the same place the door's other sign-out failure
-      // points). A fixed page: no script, nothing from the request.
-      const out = `${cfg.issuer}/signed-out?from=studio`,
+      // One action, named: where the person signs out themselves, the sign-in service's home (its Sign out is there). Never its
+      // signed-out page, which would say they're signed out while this Studio still holds their pass. A fixed page: no script,
+      // nothing from the request.
+      const out = `${cfg.issuer}/`,
         where = new URL(cfg.issuer).host;
       res.writeHead(403, {
         ...headers,
@@ -354,8 +355,8 @@ export function createSignin(cfg) {
       return res.end(
         `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">` +
           `<title>Sign-out link not valid</title><main style="font:16px system-ui;padding:24px;max-width:36em">` +
-          `<h1 style="font-size:20px">This sign-out link isn't valid here</h1><p>Nothing on this Studio was changed.</p>` +
-          `<p><a href="${escHtml(out)}" style="display:inline-block;min-height:44px;line-height:44px">Sign out at ${escHtml(where)}</a></p></main>\n`,
+          `<h1 style="font-size:20px">This sign-out link isn't valid here.</h1><p>Nothing on this Studio was changed.</p>` +
+          `<p>To sign out, use Sign out on <a href="${escHtml(out)}" style="display:inline-block;min-height:44px;line-height:44px">${escHtml(where)}</a>.</p></main>\n`,
       );
     }
     const jar = readCookies(req.headers?.cookie),
@@ -454,7 +455,8 @@ export function createSignin(cfg) {
       "x-content-type-options": "nosniff",
     });
     res.end(
-      `We couldn't finish signing you out. To be sure, sign out at ${cfg.issuer}/signed-out?from=studio\n`,
+      // The issuer's own Sign out (it asks, then leaves every Studio), never its signed-out page: this one wasn't finished.
+      `We couldn't finish signing you out.\nTo be sure, use Sign out on ${new URL(cfg.issuer).host}: ${cfg.issuer}/logout\n`,
     );
   }
   /** GET the issuer's current admission list, authenticated by this machine and the viewer's verified pass. */
