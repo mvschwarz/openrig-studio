@@ -208,6 +208,9 @@ test("sign-out never claims success when the issuer cannot end the session", asy
     assert.equal(r.status, 502);
     assert.equal(r.headers.location, undefined);
     assert.match(r.body, /couldn't finish signing you out/);
+    // It points to the issuer's own Sign out, never its signed-out page (this sign-out didn't finish).
+    assert.match(r.body, /To be sure, use Sign out on [^:\n]+: https:\/\/[^/\s]+\/logout\n$/);
+    assert.doesNotMatch(r.body, /signed-out/);
     assert.match(r.headers["set-cookie"], /^__Host-orc_door=; Max-Age=0/);
   }
   const { s, calls } = signin({ token: new Response(null, { status: 204 }) });
@@ -439,13 +442,15 @@ test("another page's leave link signs no one out: no token, or a forged, expired
     assert.equal(r.headers["set-cookie"], undefined, why);
     assert.equal(r.headers.location, undefined, why);
     assert.match(r.body, /isn't valid here/, why);
-    // One named action: the sign-in service's own sign-out, by its host. No script.
+    // One named action: sign out on the sign-in service itself, its home by its host. Never its signed-out page. No script.
     assert.match(r.headers["content-type"], /^text\/html/, why);
     assert.match(
       r.body,
-      /<a href="https:\/\/app\.example\/signed-out\?from=studio"[^>]*>Sign out at app\.example<\/a>/,
+      /To sign out, use Sign out on <a href="https:\/\/app\.example\/"[^>]*>app\.example<\/a>\./,
       why,
     );
+    assert.equal((r.body.match(/<a /g) ?? []).length, 1, why);
+    assert.doesNotMatch(r.body, /signed-out/, why);
     assert.match(r.body, /Nothing on this Studio was changed\./, why);
     assert.doesNotMatch(r.body, /<script/i, why);
     assert.match(r.headers["content-security-policy"], /default-src 'none'/, why);
