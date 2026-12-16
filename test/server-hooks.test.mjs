@@ -176,6 +176,81 @@ test("the health check is GET or HEAD on /healthz only", () => {
   assert.equal(isHealth({ method: "GET" }, u("/healthz/x")), false);
 });
 
+test("Funnel exposure closes loopback admission; whitespace keeps the local default", () => {
+  for (const reason of ["", " \t\n", "public TCP forward", "  public forward  "]) {
+    const exposed = !!reason.trim();
+    const env = { STUDIO_FUNNEL_EXPOSED: reason };
+    const gate = loopbackAdmission({ ports: () => [8890], env });
+    for (const method of ["GET", "HEAD", "OPTIONS", "POST", "PUT", "DELETE"]) {
+      let admitted = false,
+        status;
+      gate.http(
+        at(method, {}),
+        { writeHead: (s) => (status = s), end() {} },
+        () => (admitted = true),
+      );
+      assert.equal(admitted, !exposed, `${method}: ${JSON.stringify(reason)}`);
+      if (exposed) assert.equal(status, 403);
+    }
+    let admitted = false,
+      status = "";
+    gate.upgrade(
+      at("GET", {}),
+      { end: (s) => (status = s) },
+      Buffer.alloc(0),
+      () => (admitted = true),
+    );
+    assert.equal(admitted, !exposed);
+    if (exposed) assert.match(status, /^HTTP\/1\.1 403/);
+    assert.equal(
+      healthDetailAllowed(req("127.0.0.1:8890"), { hooks: null, ports: () => [8890], env }),
+      !exposed,
+    );
+  }
+});
+
+test("a Funnel marker refuses loopback requests and upgrades, including an empty value", () => {
+  const gate = loopbackAdmission({ ports: () => [8890], env: {} });
+  for (const value of ["", "true", "false", "0"]) {
+    const marked = at("GET", { "tailscale-funnel-request": value });
+    let admitted = false,
+      status,
+      body = "";
+    gate.http(
+      marked,
+      { writeHead: (s) => (status = s), end: (s) => (body = s) },
+      () => (admitted = true),
+    );
+    assert.equal(admitted, false);
+    assert.equal(status, 403);
+    assert.match(body, /Tailscale Funnel without a sign-in/);
+    let ended = "";
+    gate.upgrade(marked, { end: (s) => (ended = s) }, Buffer.alloc(0), () => (admitted = true));
+    assert.equal(admitted, false);
+    assert.match(ended, /^HTTP\/1\.1 403/);
+    assert.equal(healthDetailAllowed(marked, { hooks: null, ports: () => [8890], env: {} }), false);
+  }
+});
+
+test("loading an exposed loopback gate logs the private reason once", async () => {
+  const lines = [];
+  const hooks = await loadServerHooks({
+    config: {},
+    env: { STUDIO_FUNNEL_EXPOSED: "private exposure reason" },
+    studioDir: ROOT,
+    ctx: { log: (s) => lines.push(s) },
+    ports: () => [8890],
+  });
+  for (let i = 0; i < 2; i++) {
+    let body;
+    hooks.admission.http(at("GET", {}), { writeHead() {}, end: (s) => (body = s) }, () =>
+      assert.fail("admitted"),
+    );
+    assert.doesNotMatch(body, /private exposure reason/);
+  }
+  assert.deepEqual(lines, ["Tailscale Funnel exposure: private exposure reason"]);
+});
+
 test("a hook module must provide both admission functions; optional seams must be functions", () => {
   const admission = { http() {}, upgrade() {} };
   assert.throws(() => checkHooks(null, "m"), /must return an object/);
@@ -416,6 +491,52 @@ test("default Studio: a foreign Host is refused for requests and upgrades; /heal
   assert.equal(place.access, "owner");
   assert.equal(place.workspace, "full");
   assert.match(s.log(), /door {4}: this computer only/);
+});
+
+test("an exposed real Studio refuses every route and upgrade, with health detail withheld", async (t) => {
+  const reason = "private test exposure reason";
+  const s = await fixture(t).start(
+    {},
+    { STUDIO_FUNNEL_EXPOSED: reason, STUDIO_HEALTH_DETAIL: "1" },
+  );
+  let health;
+  for (let i = 0; i < 150; i++) {
+    if (s.port) health = await get(s.port, "/healthz").catch(() => null);
+    if (health?.status === 200) break;
+    await delay(40);
+  }
+  assert.equal(health?.status, 200, s.log());
+  assert.deepEqual(JSON.parse(health.body), { ok: true });
+  for (const [method, route] of [
+    ["GET", "/api/studio/place"],
+    ["GET", "/api/echo"],
+    ["POST", "/api/echo"],
+    ["POST", "/api/focus"],
+    ["GET", "/"],
+    ["POST", "/healthz"],
+  ]) {
+    const r = await send(s.port, method, route, {}, "");
+    assert.equal(r.status, 403, `${method} ${route}`);
+    assert.match(r.headers["content-type"], /text\/plain/);
+    assert.equal(
+      r.body,
+      "This Studio is shared on the internet through Tailscale Funnel without a sign-in, so it's closed until that's fixed.\n",
+    );
+    assert.doesNotMatch(r.body, /private test exposure reason/);
+  }
+  assert.equal(await upgrade(s.port, "/chat", `127.0.0.1:${s.port}`), 403);
+  assert.equal(s.log().split(reason).length - 1, 1);
+});
+
+test("a real loopback Studio refuses marked requests but still serves unmarked local tools", async (t) => {
+  const s = await fixture(t).start({}, { STUDIO_FUNNEL_EXPOSED: "  " });
+  await s.ready();
+  const headers = { "Tailscale-Funnel-Request": "" };
+  assert.equal((await get(s.port, "/api/echo", headers)).status, 403);
+  assert.equal((await send(s.port, "POST", "/api/focus", headers, "{}")).status, 403);
+  assert.equal(await upgrade(s.port, "/chat", `127.0.0.1:${s.port}`, headers), 403);
+  assert.deepEqual(JSON.parse((await get(s.port, "/healthz", headers)).body), { ok: true });
+  assert.equal((await get(s.port, "/api/echo")).status, 200);
 });
 
 test("/healthz detail: a STUDIO_ALLOWED_HOSTS value reads it like a loopback Host", async (t) => {

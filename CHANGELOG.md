@@ -2,6 +2,10 @@
 
 ## 0.9.0-pre.5
 
+The default loopback gate closes when its supervisor reports Tailscale Funnel exposure without sign-in.
+Marked Funnel requests are also refused. Health checks remain available without child details;
+installed sign-in hooks and private child keys keep their existing behavior.
+
 Admission is the only access boundary in Studio. Every admitted identity can use terminals, the Desktop and shared views.
 The legacy `access` and `workspace` fields remain as optional labels for attribution; they no longer restrict facilities.
 Signed passes may omit these labels. The door includes every admitted role in the people list.

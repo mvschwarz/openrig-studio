@@ -28,6 +28,7 @@ import net from "node:net";
 import path from "node:path";
 import { execFile, execFileSync } from "node:child_process";
 import { composeRail, writeOverlayManifest } from "./compose-rail.mjs";
+import { createHttpServer } from "./http-server.mjs";
 import {
   liveComposition,
   readExtensions,
@@ -1114,25 +1115,23 @@ const healthHosts = allowedHostsFrom(process.env);
 // No single request may stop the Studio: a request line that isn't a URL (`GET //x:99999/a`) is answered 400 or its socket
 // closed, and an admission (or the route it admits to) that throws or rejects is answered 503, as project apps do
 // (tools/project-app-server.mjs). A hook that calls next() without a principal object admits no one: 403.
-const studioServer = http
-  .createServer((req, res) => {
-    const url = parseUrl(req);
-    if (!url) return refuseRequest(res, 400);
-    if (isHealth(req, url)) return guarded(() => route(req, res, url, null), res);
-    return guarded(
-      () =>
-        hooks.admission.http(req, res, (principal) =>
-          isPrincipal(principal) ? route(req, res, url, principal) : refuseRequest(res, 403),
-        ),
-      res,
-    );
-  })
-  .listen(port, "127.0.0.1", () => {
-    boundPort = studioServer.address().port;
-    console.log(
-      `studio: http://127.0.0.1:${boundPort}/  (runtime ${sdkPort}${serves.size ? ` · ${serves.size} byte route(s)` : ""})`,
-    );
-  });
+const studioServer = createHttpServer((req, res) => {
+  const url = parseUrl(req);
+  if (!url) return refuseRequest(res, 400);
+  if (isHealth(req, url)) return guarded(() => route(req, res, url, null), res);
+  return guarded(
+    () =>
+      hooks.admission.http(req, res, (principal) =>
+        isPrincipal(principal) ? route(req, res, url, principal) : refuseRequest(res, 403),
+      ),
+    res,
+  );
+}).listen(port, "127.0.0.1", () => {
+  boundPort = studioServer.address().port;
+  console.log(
+    `studio: http://127.0.0.1:${boundPort}/  (runtime ${sdkPort}${serves.size ? ` · ${serves.size} byte route(s)` : ""})`,
+  );
+});
 
 function route(req, res, url, principal) {
   // The box's own health: every child it runs, whether it's up and whether its port answers. 503 when any isn't.

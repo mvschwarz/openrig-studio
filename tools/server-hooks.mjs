@@ -62,6 +62,10 @@ const NOT_HERE =
   "This Studio answers only on this computer's own address (127.0.0.1 or localhost).\n";
 const NOT_FROM_HERE =
   "This Studio takes changes only from its own pages. Another site's page can't change it, and an app hosted elsewhere needs its origin in STUDIO_ALLOWED_ORIGINS.\n";
+const FUNNEL_WITHOUT_SIGNIN =
+  "This Studio is shared on the internet through Tailscale Funnel without a sign-in, so it's closed until that's fixed.\n";
+const funnelExposure = (env) => String(env.STUDIO_FUNNEL_EXPOSED ?? "").trim();
+const hasFunnelMarker = (req) => Object.hasOwn(req?.headers ?? {}, "tailscale-funnel-request");
 
 // Extra origins whose pages may change a loopback Studio, for a host that serves the Studio's pages from its
 // own address and forwards the browser's Origin (an app that embeds a Studio behind its own UI sets this to
@@ -125,7 +129,13 @@ export function writeAllowed(req, allowedOrigins = new Set()) {
 
 // The default admission. `ports` is a function so the check follows the port the server actually bound
 // (studio.json may ask for port 0).
-export function loopbackAdmission({ ports, allowedHosts = [], allowedOrigins = new Set() }) {
+export function loopbackAdmission({
+  ports,
+  allowedHosts = [],
+  allowedOrigins = new Set(),
+  env = process.env,
+}) {
+  const exposed = !!funnelExposure(env);
   const extra = [
     allowedHosts.length ? `${allowedHosts.length} allowed host(s)` : "",
     allowedOrigins.size ? `${allowedOrigins.size} allowed origin(s)` : "",
@@ -139,14 +149,18 @@ export function loopbackAdmission({ ports, allowedHosts = [], allowedOrigins = n
   };
   return {
     local: true,
-    describe: `this computer only (loopback Host${extra.length ? ` + ${extra.join(", ")}` : ""}; changes from its own pages)`,
+    describe: exposed
+      ? "closed (Tailscale Funnel without sign-in)"
+      : `this computer only (loopback Host${extra.length ? ` + ${extra.join(", ")}` : ""}; changes from its own pages)`,
     allowedOrigins,
     http(req, res, next) {
+      if (exposed || hasFunnelMarker(req)) return refuse(res, FUNNEL_WITHOUT_SIGNIN);
       if (!isLoopbackHost(req, ports, allowedHosts)) return refuse(res, NOT_HERE);
       if (!writeAllowed(req, allowedOrigins)) return refuse(res, NOT_FROM_HERE);
       return next(LOCAL_OWNER);
     },
     upgrade(req, socket, head, next) {
+      if (exposed || hasFunnelMarker(req)) return refuseUpgrade(socket);
       if (isLoopbackHost(req, ports, allowedHosts) && fromOwnPages(req, allowedOrigins))
         return next(LOCAL_OWNER);
       refuseUpgrade(socket);
@@ -170,7 +184,10 @@ const isFn = (f) => typeof f === "function";
 // sets STUDIO_HEALTH_DETAIL=1: such a box is usually reached through a tunnel or proxy, which can forward a public request with a
 // loopback Host, and asking admission on every health poll would run the sign-in for a probe.
 export function healthDetailAllowed(req, { hooks, ports, allowedHosts = [], env = process.env }) {
-  if (!hooks || hooks.local) return isLoopbackHost(req, ports, allowedHosts);
+  if (!hooks || hooks.local)
+    return (
+      !funnelExposure(env) && !hasFunnelMarker(req) && isLoopbackHost(req, ports, allowedHosts)
+    );
   return env.STUDIO_HEALTH_DETAIL === "1";
 }
 
@@ -235,7 +252,10 @@ export async function loadServerHooks({ config, env = process.env, studioDir, ct
       ports,
       allowedHosts: allowedHostsFrom(env),
       allowedOrigins: allowedOriginsFrom(env),
+      env,
     });
+    const exposure = funnelExposure(env);
+    if (exposure) ctx?.log?.(`Tailscale Funnel exposure: ${exposure.replace(/\s+/g, " ")}`);
     return {
       local: true,
       allowedOrigins: admission.allowedOrigins,
