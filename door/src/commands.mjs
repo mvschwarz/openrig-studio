@@ -259,7 +259,11 @@ export async function serve({ home, print = console.log, log }) {
   for (const to of servicesOf(config)) {
     const { host, port } = hostPort(config.listen[to]),
       h = door.forUpstream(to);
-    const s = http.createServer(h.handler);
+    // The same server the SDK's listeners use (tools/http-server.mjs createHttpServer): Node's default 2000-header-line limit makes some
+    // versions drop the headers past it without a word and others answer 431, so a header a proxy adds last could go missing from a
+    // request padded with filler headers. The count is unlimited; the size stays bounded at Node's own 16 KiB.
+    const s = http.createServer({ maxHeaderSize: 16 * 1024 }, h.handler);
+    s.maxHeadersCount = 0;
     s.on("upgrade", h.upgrade);
     s.on("connection", (socket) => {
       connections.add(socket);
