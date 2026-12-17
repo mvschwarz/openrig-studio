@@ -1,3 +1,4 @@
+import { releaseArchive } from "./helpers/release-archive.mjs";
 // An app added to a release-managed workspace is the workspace's own code.
 //
 // WHY THIS EXISTS. On a workspace installed by tools/studio-release.mjs, its own
@@ -51,16 +52,7 @@ function release(root, number) {
       .join("");
     fs.writeFileSync(path.join(dir, id + ".sha256"), baseline);
     const archive = path.join(dir, id + ".tar.gz");
-    const p = spawnSync(
-      "python3",
-      [
-        "-c",
-        "import sys,tarfile,json,io\nf=json.load(sys.stdin)\nwith tarfile.open(sys.argv[1],'w:gz') as t:\n for p,s in f.items():\n  b=s.encode();i=tarfile.TarInfo(p);i.size=len(b);i.mode=0o644;t.addfile(i,io.BytesIO(b))",
-        archive,
-      ],
-      { input: JSON.stringify(files), encoding: "utf8" },
-    );
-    assert.equal(p.status, 0, p.stderr);
+    fs.writeFileSync(archive, releaseArchive(files));
     const bytes = fs.readFileSync(archive);
     components[id] = {
       name: id === "studioSdk" ? "@openrig/studio" : "@openrig/studio-apps",

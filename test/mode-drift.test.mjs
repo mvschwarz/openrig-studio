@@ -1,3 +1,4 @@
+import { releaseArchive } from "./helpers/release-archive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -64,17 +65,8 @@ function release(root, n, remove = false, retype = false) {
     payloads.studioSdk["lib/to-dir/child"] = ["new child", 0o644];
   }
   for (const [id, files] of Object.entries(payloads)) {
-    const archive = path.join(dir, id + ".tgz"),
-      r = spawnSync(
-        "python3",
-        [
-          "-c",
-          "import tarfile,io,json,sys\nf=json.load(sys.stdin)\nwith tarfile.open(sys.argv[1],'w:gz') as t:\n for p,(s,m) in f.items():\n  b=s.encode();i=tarfile.TarInfo(p);i.mode=m;i.size=len(b);t.addfile(i,io.BytesIO(b))",
-          archive,
-        ],
-        { input: JSON.stringify(files), encoding: "utf8" },
-      );
-    assert.equal(r.status, 0, r.stderr);
+    const archive = path.join(dir, id + ".tgz");
+    fs.writeFileSync(archive, releaseArchive(files));
     const b = fs.readFileSync(archive),
       manifest = Object.entries(files)
         .map(([p, [s]]) => hash(Buffer.from(s)) + "  " + p + "\n")

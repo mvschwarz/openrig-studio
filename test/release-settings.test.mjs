@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { settingsLockPath } from "../tools/release-artifact.mjs";
 
 const installer = fileURLToPath(new URL("../tools/install-app.mjs", import.meta.url));
 for (const changedRoot of [false, true])
@@ -25,14 +26,14 @@ for (const changedRoot of [false, true])
       }),
     );
     fs.writeFileSync(path.join(source, "index.html"), "<!doctype html><title>Counter</title>");
-    const holder = spawn("python3", [
-      "-c",
-      `import fcntl,json,os,sys
-p=sys.argv[1];f=open(p+'.lock','a');os.chmod(p+'.lock',0o600);fcntl.flock(f,fcntl.LOCK_EX);print('locked',flush=True);sys.stdin.readline()
-d=json.load(open(p));d['custom']='concurrent customer edit';d['apps']=['another']
-if sys.argv[2]=='yes':d['appsRoot']=d['appsRoot']+'-changed'
-t=p+'.temp';open(t,'w').write(json.dumps(d));os.chmod(t,0o600);os.replace(t,p)
-`,
+    const helper = new URL("../tools/release-artifact.mjs", import.meta.url).href;
+    const holder = spawn(process.execPath, [
+      "--input-type=module",
+      "-e",
+      `import fs from 'node:fs';import {once} from 'node:events';import {withSettingsLock} from ${JSON.stringify(helper)};
+const p=process.argv[1];await withSettingsLock(p,async()=>{console.log('locked');await once(process.stdin,'data');
+const d=JSON.parse(fs.readFileSync(p));d.custom='concurrent customer edit';d.apps=['another'];
+if(process.argv[2]==='yes')d.appsRoot+='-changed';const t=p+'.temp';fs.writeFileSync(t,JSON.stringify(d),{mode:0o600});fs.renameSync(t,p)});`,
       config,
       changedRoot ? "yes" : "no",
     ]);
@@ -40,7 +41,7 @@ t=p+'.temp';open(t,'w').write(json.dumps(d));os.chmod(t,0o600);os.replace(t,p)
       if (holder.exitCode === null) holder.kill("SIGTERM");
     });
     await new Promise((resolve) => holder.stdout.once("data", resolve));
-    const inode = fs.statSync(config + ".lock").ino;
+    assert.ok(fs.statSync(settingsLockPath(config)).isDirectory());
     const child = spawn(process.execPath, [installer, source, "--enable"], {
       env: { ...process.env, OPENRIG_STUDIO_DIR: root },
     });
@@ -59,10 +60,11 @@ t=p+'.temp';open(t,'w').write(json.dumps(d));os.chmod(t,0o600);os.replace(t,p)
     holder.stdin.end("release\n");
     const code = await ended;
     assert.equal(code, changedRoot ? 1 : 0, log);
+    if (changedRoot) assert.match(log, /retry the same command with --force --enable/);
     const actual = JSON.parse(fs.readFileSync(config));
     assert.equal(actual.custom, "concurrent customer edit");
     assert.deepEqual(actual.apps, changedRoot ? ["another"] : ["another", "counter"]);
     assert.equal(actual.appsRoot, initial.appsRoot + (changedRoot ? "-changed" : ""));
     assert.equal(fs.statSync(config).mode & 0o777, 0o600);
-    assert.equal(fs.statSync(config + ".lock").ino, inode);
+    assert.equal(fs.existsSync(settingsLockPath(config)), false);
   });

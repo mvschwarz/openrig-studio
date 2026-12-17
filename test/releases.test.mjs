@@ -1,3 +1,4 @@
+import { releaseArchive } from "./helpers/release-archive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -51,16 +52,7 @@ function release(
       .join("");
     fs.writeFileSync(path.join(dir, id + ".sha256"), baseline);
     const archive = path.join(dir, id + ".tar.gz");
-    const p = spawnSync(
-      "python3",
-      [
-        "-c",
-        "import sys,tarfile,json,io\nf=json.load(sys.stdin)\nwith tarfile.open(sys.argv[1],'w:gz') as t:\n for p,s in f.items():\n  b=s.encode();i=tarfile.TarInfo(p);i.size=len(b);i.mode=0o644;t.addfile(i,io.BytesIO(b))",
-        archive,
-      ],
-      { input: JSON.stringify(files), encoding: "utf8" },
-    );
-    assert.equal(p.status, 0, p.stderr);
+    fs.writeFileSync(archive, releaseArchive(files));
     const bytes = fs.readFileSync(archive);
     components[id] = {
       name: id === "studioSdk" ? "@openrig/studio" : "@openrig/studio-apps",
@@ -117,6 +109,54 @@ function custom(workspace) {
   fs.writeFileSync(path.join(workspace, "project/saved.json"), '{"kept":true}');
   fs.writeFileSync(path.join(workspace, "project/AGENTS.md"), "Customer-owned project context");
 }
+
+test("create, enable an app, upgrade and rollback use Node when Python is unavailable", (t) => {
+  const f = fixture(t),
+    first = release(f.root, 0),
+    second = release(f.root, 1);
+  const emptyPath = path.join(f.root, "empty-path");
+  fs.mkdirSync(emptyPath);
+  const env = { ...process.env, PATH: emptyPath, OPENRIG_STUDIO_DIR: f.workspace };
+  delete env.STUDIO_RELEASE_PYTHON;
+  assert.equal(spawnSync("python3", ["--version"], { env }).error?.code, "ENOENT");
+  const entry = new URL("../tools/studio-release.mjs", import.meta.url);
+  const run = (verb, ...args) => {
+    const r = spawnSync(
+      process.execPath,
+      [entry.pathname, verb, "--workspace", f.workspace, ...args],
+      { env, encoding: "utf8" },
+    );
+    assert.equal(r.status, 0, r.stderr + r.stdout);
+    return JSON.parse(r.stdout);
+  };
+  assert.equal(run("create", "--release", first.file).outcome, "done");
+  const source = path.join(f.root, "notes");
+  fs.mkdirSync(source);
+  fs.writeFileSync(
+    path.join(source, "app.json"),
+    JSON.stringify({
+      id: "notes",
+      name: "Notes",
+      surface: { path: "/notes", entry: "index.html" },
+    }),
+  );
+  fs.writeFileSync(path.join(source, "index.html"), "<!doctype html><title>Notes</title>");
+  const installer = new URL("../tools/install-app.mjs", import.meta.url);
+  const enabled = spawnSync(process.execPath, [installer.pathname, source, "--enable"], {
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(enabled.status, 0, enabled.stderr + enabled.stdout);
+  const config = path.join(f.workspace, "studio.json"),
+    settings = JSON.parse(fs.readFileSync(config));
+  settings.custom = "kept";
+  fs.writeFileSync(config, JSON.stringify(settings));
+  assert.equal(run("apply", "--release", second.file).outcome, "done");
+  assert.equal(run("rollback").outcome, "done");
+  const after = JSON.parse(fs.readFileSync(config));
+  assert.ok(after.apps.includes("notes"));
+  assert.equal(after.custom, "kept");
+});
 
 test("same creator/upgrader changes vendor bytes and preserves custom app, customer config and data; code rollback keeps them", (t) => {
   const f = fixture(t),
@@ -182,7 +222,7 @@ test("an interrupted legacy activation stays partial with its checkpoint; explic
   fs.writeFileSync(fail, "fail");
   fs.writeFileSync(
     wrapper,
-    `#!/usr/bin/env node\nimport fs from 'node:fs';import{spawnSync}from'node:child_process';if(process.argv[3]==='--apps-root'&&fs.existsSync(${JSON.stringify(fail)})){process.stderr.write('inert activation interruption');process.exit(1)}const r=spawnSync('python3',process.argv.slice(2),{stdio:'inherit'});process.exit(r.status??1);`,
+    `#!/usr/bin/env node\nimport fs from 'node:fs';import{spawnSync}from'node:child_process';if(process.argv[3]==='--apps-root'&&fs.existsSync(${JSON.stringify(fail)})){process.stderr.write('inert activation interruption');process.exit(1)}const r=spawnSync(process.execPath,[process.argv[2].replace(/\\.py$/,'.mjs'),...process.argv.slice(3)],{stdio:'inherit'});process.exit(r.status??1);`,
     { mode: 0o755 },
   );
   const prior = process.env.STUDIO_RELEASE_PYTHON;

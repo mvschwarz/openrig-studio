@@ -6,8 +6,9 @@ while you watch. An app is one HTML page plus, when it needs one, a small server
 repository is the SDK: the shell, the contract apps speak, a launcher that runs apps and their providers behind one
 origin, and tools to install and upgrade them. Point your coding agent at it and it can build you an app.
 
-Requires Node 22 or later. No build step. The release and install tools (`tools/studio-release.mjs`, and
-`tools/install-app.mjs --enable`) also need Python 3: `python3` on `PATH`, or its path in `STUDIO_RELEASE_PYTHON`.
+Requires Node 22 or later. No build step. The release and install tools use the installed Node;
+they do not require Python. App providers can have their own runtime requirements.
+`STUDIO_RELEASE_PYTHON` remains an explicit legacy override; remove it to use the Node helper.
 
 ## Start here
 
