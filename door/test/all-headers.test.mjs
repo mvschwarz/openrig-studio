@@ -37,31 +37,40 @@ async function ask(port, n, last) {
   try {
     await once(socket, "connect");
     const got = once(socket, "data");
-    socket.write(`GET / HTTP/1.1\r\nHost: studio.example\r\n${"a:b\r\n".repeat(n)}${last}\r\nConnection: close\r\n\r\n`);
+    socket.write(
+      `GET / HTTP/1.1\r\nHost: studio.example\r\n${"a:b\r\n".repeat(n)}${last}\r\nConnection: close\r\n\r\n`,
+    );
     return (await got)[0].toString();
   } finally {
     socket.destroy();
   }
 }
 
-test("a request padded past 2000 header lines still delivers its last header through the door", { timeout: 5000 }, async (t) => {
-  const front = await door(t);
-  // Isolate the listener from admission, which the door tests cover: record what reached the request handler.
-  let seen = null;
-  front.removeAllListeners("request");
-  front.on("request", (req, res) => {
-    seen = req.headers["x-last"] ?? null;
-    res.end("ok");
-  });
-  const answer = await ask(front.address().port, 2100, "x-last: kept");
-  assert.match(answer, /^HTTP\/1\.1 200/);
-  assert.equal(seen, "kept", "the header after 2100 filler lines arrived");
-  assert.equal(front.maxHeadersCount, 0);
-});
+test(
+  "a request padded past 2000 header lines still delivers its last header through the door",
+  { timeout: 5000 },
+  async (t) => {
+    const front = await door(t);
+    // Isolate the listener from admission, which the door tests cover: record what reached the request handler.
+    let seen = null;
+    front.removeAllListeners("request");
+    front.on("request", (req, res) => {
+      seen = req.headers["x-last"] ?? null;
+      res.end("ok");
+    });
+    const answer = await ask(front.address().port, 2100, "x-last: kept");
+    assert.match(answer, /^HTTP\/1\.1 200/);
+    assert.equal(seen, "kept", "the header after 2100 filler lines arrived");
+    assert.equal(front.maxHeadersCount, 0);
+  },
+);
 
 test("a header block over 16 KiB is still refused with 431", { timeout: 5000 }, async (t) => {
   const front = await door(t);
   front.removeAllListeners("request");
   front.on("request", (_req, res) => res.end("ok"));
-  assert.match(await ask(front.address().port, 0, `x-big: ${"a".repeat(20 * 1024)}`), /^HTTP\/1\.1 431/);
+  assert.match(
+    await ask(front.address().port, 0, `x-big: ${"a".repeat(20 * 1024)}`),
+    /^HTTP\/1\.1 431/,
+  );
 });

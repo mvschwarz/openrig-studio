@@ -935,8 +935,8 @@ if (has("--enable")) {
   }
   if (enabled.status !== 0) {
     console.error(
-      enabled.stderr ||
-        "The app was installed but could not be enabled. Inspect studio.json before retrying.",
+      (enabled.stderr || "The settings could not be saved.").trim() +
+        "\nThe app was installed but could not be enabled. Resolve the settings error, then retry the same command with --force --enable.",
     );
     recordRegistration(false);
     process.exit(1);

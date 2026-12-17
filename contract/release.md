@@ -177,11 +177,39 @@ Under the chosen Studio directory, `.studio-release/installed.json` follows the
 current generation's receipt; `.studio-release/pending.json` is its staged
 checkpoint. `.studio-release/releases/` retains code generations. The operation
 lock has an owner PID; inspect an interrupted owner's process before removing
-a stale lock. Configuration adoption and ordinary app enabling share the stable
-`studio.json.lock` inode and merge only their own field. Other settings writers
-must cooperate with that lock; never unlink/replace it. Receipts distinguish
+a stale lock. Configuration adoption and ordinary app enabling share
+`studio.json.lock.d`, whose `owner.json` records the local writer's PID and a random
+UUID token. Both use the Node helper and merge only their own field. A writer
+prepares `owner.json` (0600) inside a unique sibling `.pending-` directory (0700),
+then renames that populated directory to the lock path. Release renames its own
+lock back to its unique sibling before removing it. No live lock is published
+empty, and a failed owner write cleans only that writer's unpublished sibling.
+
+A busy writer is given five seconds. Recovery checks the owner's local PID:
+only `process.kill(pid, 0)` returning `ESRCH` permits reclaim; an alive or uncertain
+owner is kept, regardless of age. Reclaim renames the lock to
+`studio.json.lock.d.reaped-<token>` and **retains that nonempty directory**. The
+fixed per-token destination prevents a paused second reclaimer from moving a
+replacement writer's lock. These tombstones do not block writes; remove them
+only when all settings writers are stopped. A killed unpublished `.pending-`
+directory likewise does not block writes. An empty orphan lock can be replaced
+by atomic publication; a conforming writer never owns an empty directory.
+Nonempty locks with unreadable or malformed ownership are reported as busy for
+inspection. This is a same-host protocol, not a distributed
+filesystem lock. Other settings writers must cooperate with this protocol;
+do not run an older SDK's flock-based writer concurrently with it. The legacy
+`tools/release-artifact.py` entry delegates to the same Node helper in this version.
+Receipts distinguish
 file installation from runtime readiness (`runtimeVerified` remains false).
-Node 22 or later and POSIX Python 3 are needed; no hosted service is required.
+Node 22 or later is required; release operations do not need Python or a hosted
+service. An explicit `STUDIO_RELEASE_PYTHON` override still invokes the legacy
+entry; omit it for the Node path. Providers may require their own runtimes.
+
+Archive verification accepts regular USTAR/PAX files and GNU long names in gzip
+archives. It checks header integrity, safe paths, types, unique names, the complete
+vendor hash inventory and modes before creating an extraction directory. Links,
+special files and sparse extensions are refused. Extraction verifies the bytes
+again and removes its own incomplete destination on failure.
 
 Inspect and completed results also report `effective`: installed component source
 revisions, unknown active revisions, and the existing service reload/restart and
@@ -197,7 +225,7 @@ or automatic conversation restart is introduced.
 |---|---|---|---|
 | SDK and release tools | Public source/package | Apache-2.0; LICENSE/NOTICE retained | Studio maintainers and existing release path |
 | semver7.7.4 | Public npm; locked/bundled dependency | ISC; its LICENSE included | Upstream node-semver, pinned in package-lock.json |
-| Node/Python | External prerequisites, not bundled | Their distributions' terms | Runtime provider/user |
+| Node 22+ | External runtime, not bundled | Its distribution's terms | Runtime provider/user |
 | Customer apps/prompts/worlds | Customer-owned extension/data roots | Their owners' terms | Customer and their coding agents |
 
 The SDK supplies app/composition primitives and small release tools, not a new

@@ -1,3 +1,4 @@
+import { releaseArchive } from "./helpers/release-archive.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -55,16 +56,17 @@ function release(
       .join("");
     fs.writeFileSync(path.join(dir, id + ".sha256"), baseline);
     const archive = path.join(dir, id + ".tar.gz");
-    const p = spawnSync(
-      "python3",
-      [
-        "-c",
-        "import sys,tarfile,json,io\nf=json.load(sys.stdin)\nwith tarfile.open(sys.argv[1],'w:gz') as t:\n for p,s in f.items():\n  b=s.encode();i=tarfile.TarInfo(p);i.size=len(b);i.mode=0o755 if p.endswith('server.mjs') else 0o644;t.addfile(i,io.BytesIO(b))",
-        archive,
-      ],
-      { input: JSON.stringify(files), encoding: "utf8" },
+    fs.writeFileSync(
+      archive,
+      releaseArchive(
+        Object.fromEntries(
+          Object.entries(files).map(([p, body]) => [
+            p,
+            [body, p.endsWith("server.mjs") ? 0o755 : 0o644],
+          ]),
+        ),
+      ),
     );
-    assert.equal(p.status, 0, p.stderr);
     const bytes = fs.readFileSync(archive);
     components[id] = {
       name: id === "studioSdk" ? "@openrig/studio" : "@openrig/studio-apps",
