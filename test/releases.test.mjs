@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import { sha256, validateRelease } from "../lib/releases/manifest.mjs";
 import {
   planRelease,
@@ -109,6 +110,111 @@ function custom(workspace) {
   fs.writeFileSync(path.join(workspace, "project/saved.json"), '{"kept":true}');
   fs.writeFileSync(path.join(workspace, "project/AGENTS.md"), "Customer-owned project context");
 }
+
+function releaseCommand(verb, workspace, ...args) {
+  const r = spawnSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL("../tools/studio-release.mjs", import.meta.url)),
+      verb,
+      "--workspace",
+      workspace,
+      ...args,
+    ],
+    { encoding: "utf8" },
+  );
+  assert.equal(r.status, 0, r.stderr + r.stdout);
+  return JSON.parse(r.stdout);
+}
+
+test("create --config preserves supplied text and numeric literals, replacing only the managed appsRoot", (t) => {
+  const f = fixture(t),
+    r0 = release(f.root, 0),
+    file = path.join(f.root, "provided.json");
+  const source =
+    ' \r\n{\r\n\t"bigCounter" : 12345678901234567890,\r\n  "nested": {"zero":-0,"decimal":2.50,"exponent":1e+3,"word":"\\u0061"},\r\n  "apps" : ["files"], "appsRoot":"earlier", "appsRoot" : "replace-this-root"\r\n}\r\n';
+  fs.writeFileSync(file, source);
+  assert.equal(
+    releaseCommand("create", f.workspace, "--release", r0.file, "--config", file).outcome,
+    "done",
+  );
+  const root = path.join(fs.realpathSync(f.workspace), ".studio-release/current/studioApps");
+  assert.equal(
+    fs.readFileSync(path.join(f.workspace, "studio.json"), "utf8"),
+    source.replace('"replace-this-root"', JSON.stringify(root)),
+  );
+  assert.equal(fs.readFileSync(file, "utf8"), source, "the supplied file is not edited");
+  assert.equal(fs.statSync(path.join(f.workspace, "studio.json")).mode & 0o777, 0o600);
+});
+
+test("create --config keeps creator values while adding missing initialConfig keys", (t) => {
+  const f = fixture(t),
+    file = path.join(f.root, "provided.json");
+  const seed = { apps: ["default"], rig: false, serverHooks: "hooks.mjs", extra: true };
+  const r0 = release(f.root, 0, { initialConfig: seed });
+  const source =
+    '{ "counter":12345678901234567890, "decimal":2.50, "apps":["files"], "rig":"my-rig", "extra":null }\n';
+  fs.writeFileSync(file, source);
+  assert.equal(
+    releaseCommand("create", f.workspace, "--release", r0.file, "--config", file).outcome,
+    "done",
+  );
+  const actual = fs.readFileSync(path.join(f.workspace, "studio.json"), "utf8"),
+    config = JSON.parse(actual);
+  assert.ok(actual.startsWith(source.slice(0, -2)), "the supplied fields retain their bytes");
+  assert.deepEqual(config.apps, ["files"]);
+  assert.equal(config.rig, "my-rig");
+  assert.equal(config.extra, null);
+  assert.equal(config.serverHooks, "hooks.mjs");
+});
+
+test("create --config carries exact text through staged activation without the original file", (t) => {
+  const f = fixture(t),
+    r0 = release(f.root, 0, { host: true }),
+    file = path.join(f.root, "provided.json");
+  const source =
+    '{\n  "bigCounter" : 12345678901234567890, "decimal":2.50, "appsRoot":"replace-this-root"\n}\n';
+  fs.writeFileSync(file, source);
+  assert.equal(
+    releaseCommand("create", f.workspace, "--release", r0.file, "--config", file).outcome,
+    "partial",
+  );
+  fs.rmSync(file);
+  const hostReceipt = path.join(f.root, "host-receipt.json");
+  fs.writeFileSync(
+    hostReceipt,
+    JSON.stringify({
+      schema: "openrig.host-release-receipt/v0",
+      release: r0.descriptor.release,
+      descriptorSha256: sha256(fs.readFileSync(r0.file)),
+      components: { core: { version: "0.7.1", sha256: "a".repeat(64), outcome: "done" } },
+      migrations: [],
+    }),
+  );
+  assert.equal(
+    releaseCommand("activate", f.workspace, "--host-receipt", hostReceipt).outcome,
+    "done",
+  );
+  const root = path.join(fs.realpathSync(f.workspace), ".studio-release/current/studioApps");
+  assert.equal(
+    fs.readFileSync(path.join(f.workspace, "studio.json"), "utf8"),
+    source.replace('"replace-this-root"', JSON.stringify(root)),
+  );
+});
+
+test("an explicitly supplied empty config keeps initialConfig defaults without inventing an apps list", (t) => {
+  const f = fixture(t),
+    r0 = release(f.root, 0, { initialConfig: { rig: false } }),
+    file = path.join(f.root, "provided.json");
+  fs.writeFileSync(file, "{ \n}\n");
+  assert.equal(
+    releaseCommand("create", f.workspace, "--release", r0.file, "--config", file).outcome,
+    "done",
+  );
+  const config = JSON.parse(fs.readFileSync(path.join(f.workspace, "studio.json")));
+  assert.equal(config.rig, false);
+  assert.equal(Object.hasOwn(config, "apps"), false);
+});
 
 test("create, enable an app, upgrade and rollback use Node when Python is unavailable", (t) => {
   const f = fixture(t),

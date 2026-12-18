@@ -343,9 +343,10 @@ export async function withSettingsLock(file, action, { timeoutMs = 5000 } = {}) 
   }
 }
 
-// Input has already passed JSON.parse. Replace only the last matching top-level value,
+// Replace only the last matching top-level value,
 // preserving unrelated values verbatim (including numbers outside JavaScript's range).
-function replaceSetting(source, name, value) {
+export function replaceSetting(source, name, value) {
+  if (!object(JSON.parse(source))) throw Error("Settings text must be a JSON object.");
   const whitespace = () => {
     while (/\s/.test(source[at] ?? "")) at++;
   };
