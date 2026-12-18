@@ -66,6 +66,9 @@ It must be an object; it can't set `appsRoot` (the executor writes that), and a
 `--config` (the creator's value wins, key by key). Adoption and upgrades never apply
 it, because `studio.json` belongs to the customer: `inspect` reports each key that
 differs as `configDrift: [{key, expected, actual}]` instead (empty when none differ).
+With a supplied config file, number literals and formatting are kept; only missing
+seed keys and the managed `appsRoot` are written. A staged create retains that text
+until activation, even if the original config file is no longer present.
 
 Host dependencies stage without switching current code. The operator supplies
 `openrig.host-release-receipt/v0` with `{release, descriptorSha256, components:

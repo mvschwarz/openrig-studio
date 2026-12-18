@@ -73,8 +73,10 @@ try {
     else if (verb === "activate") result = activateRelease(options);
     else if (["plan", "create", "apply"].includes(verb)) {
       if (!options.release) throw Error("--release is required.");
-      if (options.configFile)
-        options.config = JSON.parse(fs.readFileSync(options.configFile, "utf8"));
+      if (options.configFile) {
+        options.configText = fs.readFileSync(options.configFile, "utf8");
+        options.config = JSON.parse(options.configText);
+      }
       if (verb === "create" && inspectWorkspace(options.workspace).release)
         throw Error("Workspace already has a release; inspect/plan/apply it instead.");
       result = verb === "plan" ? planRelease(options).plan : applyRelease(options);
