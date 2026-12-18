@@ -6,16 +6,16 @@ middle, and your agents' own terminals on the right. An **app** is a page plus, 
 behind one origin, and tools to install and upgrade them.
 
 This guide goes from nothing to a Studio with your own app, connected to your OpenRig team. Every command here runs
-from a checkout of this repository with Node 22 or later. Steps 1 to 5 install nothing; the release tool in step 6
-needs one dependency, so run `npm ci` once in the checkout first.
+from a checkout of this repository with Node 22 or later. Steps 1 to 3 and 5 install nothing; the install tool in
+step 4 and the release tool in step 6 need one dependency, so run `npm ci` once in the checkout before them.
 
 | Step | You get | Needs |
 |---|---|---|
 | [1. Look around](#1-look-around-demo-mode) | the shell with labelled example data | Node |
 | [2. Run the quickstart app](#2-run-the-quickstart-app) | a working app with its own provider | Node |
 | [3. Make your own app](#3-make-your-own-app) | your app on the rail | Node |
-| [4. Add apps from openrig-studio-apps](#4-add-apps-from-openrig-studio-apps) | maintained apps beside yours | Node 22, a second checkout |
-| [5. Connect your OpenRig team](#5-connect-your-openrig-team) | your agents' terminals beside your apps | a running OpenRig rig, `ttyd` |
+| [4. Add apps from openrig-studio-apps](#4-add-apps-from-openrig-studio-apps) | maintained apps beside yours | Node 22, `npm ci`, a second checkout |
+| [5. Connect your OpenRig team](#5-connect-your-openrig-team) | your agents' terminals beside your apps | a running OpenRig rig, `ttyd`, `python3` |
 | [6. Keep it across upgrades](#6-keep-it-across-upgrades) | your apps and config survive SDK updates | the release tool |
 
 ## 1. Look around (demo mode)
@@ -104,7 +104,7 @@ cd ~/studios/my-surface
 node <path-to-this-repo>/app/serve-studio.mjs --surfaces .
 ```
 
-It writes a page wired to the change signal, focus and drive primitives, a manifest row, and a `studio.json`, so
+It writes a page wired to the change signal and drive primitives, a manifest row, and a `studio.json`, so
 `OPENRIG_STUDIO_DIR=. node <path-to-this-repo>/tools/studio.mjs` runs it too. The npm form
 (`npm create @openrig/studio`) is **not published yet**; use the command above.
 
@@ -134,8 +134,8 @@ Bind two root kinds in `roots`: `project` is the folder Files opens (and Machine
 where Canvas keeps its documents. The Files app's provider also supplies live team state, which is what Floor shows.
 
 A Studio reads apps from one `appsRoot`. To add your own app to it, copy your provider folder into its `providers/`,
-then install the app, which checks the manifest and its provider before copying anything. From the repository root,
-with your app in `my-studio/`:
+then install the app, which checks the manifest and its provider before copying anything. Run `npm ci` once in this
+checkout first (the install tool imports `semver`). From the repository root, with your app in `my-studio/`:
 
 ```sh
 cp -R my-studio/providers/studio-notes <appsRoot>/providers/
@@ -149,8 +149,8 @@ OPENRIG_STUDIO_DIR=<your studio> node tools/install-app.mjs my-studio/apps/notes
 Studio reads your team from OpenRig itself: it never starts, stops or reconfigures agents.
 
 Prerequisites: OpenRig installed with its daemon running (`rig ps` lists your rig), and
-[`ttyd`](https://github.com/tsl0922/ttyd) on your `PATH` for terminals in the browser. This step was checked with
-OpenRig 0.7.21.
+[`ttyd`](https://github.com/tsl0922/ttyd) and `python3` on your `PATH` for terminals in the browser. This step was
+checked with OpenRig 0.7.21.
 
 1. Remove `surfaces.json` from your Studio folder (or delete its `chatSeats` line).
 2. Name the rig in `studio.json`: `"rig": "<your-rig>"`. Without it, the launcher uses the rig of the agent it was
