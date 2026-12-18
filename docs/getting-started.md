@@ -7,7 +7,7 @@ behind one origin, and tools to install and upgrade them.
 
 This guide goes from nothing to a Studio with your own app, connected to your OpenRig team. Every command here runs
 from a checkout of this repository with Node 22 or later. Steps 1 to 5 install nothing; the release tool in step 6
-needs one dependency, so run `npm ci` once in the checkout first, and Python 3 (`python3` on `PATH`).
+needs one dependency, so run `npm ci` once in the checkout first.
 
 | Step | You get | Needs |
 |---|---|---|
