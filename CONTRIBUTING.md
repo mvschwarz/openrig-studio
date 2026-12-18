@@ -4,8 +4,9 @@ Start with README.md and the relevant contract under contract/. Customer apps
 can use the normal manifests and extension directories without patching shipped
 files. Keep a change scoped and add a focused runnable check for its behavior.
 
-You need Node 22 or later and Python 3 (`python3`; the release tools and their
-tests use it). Use `npm ci` for the committed dependency lock.
+You need Node 22 or later and Python 3 (`python3`; `tools/seat-attach.sh` and its
+tests use it, and a test of the legacy `tools/release-artifact.py` entry runs it
+when present). Use `npm ci` for the committed dependency lock.
 
 `npm run check` runs everything CI runs: ESLint, the Prettier format check, the
 comment check and the test suite. `npm run format` applies the formatting.

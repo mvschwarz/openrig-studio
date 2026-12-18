@@ -25,7 +25,7 @@ jobs:
         with:
           node-version: ${{ matrix.node }}
           cache: npm
-      # The release tools and their tests need Python 3; the runner image has it.
+      # tools/seat-attach.sh and its tests need Python 3; the runner image has it.
       - run: python3 --version
       - run: npm ci
       - run: npm run lint
