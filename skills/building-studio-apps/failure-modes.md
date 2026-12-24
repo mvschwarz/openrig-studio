@@ -186,6 +186,26 @@ you look at the field that actually carries the answer.
 
 ---
 
+## 13. You removed an app and the studio still reports it, as "missing"
+
+**Symptom:** after taking an app out of a running studio, `.runtime/extensions-status.json` reads
+`"state": "active"` with `"missing": ["<id>: no app.json at …/studioApps/apps/<id>"]`, and every later
+activation repeats it. Seen building an app on OpenRig's own Studio: the app's folder had been archived
+by OpenRig's `rig ui disable-extension`.
+
+**Cause:** the folder went, but the app's id stayed in `studio.json`'s `apps`. Archiving an extension is
+a recovery step for a broken override of a shipped app, so it deliberately leaves the id enabled for the
+shipped copy to take over. A custom app has no shipped copy, so the id points at nothing.
+
+**Fix:** to take a custom app out, remove its id from `studio.json`'s `apps` as well as its folder from
+`extensions/apps`, then read the report again. To change an app instead, install it again with
+`--force` (`rig ui install-app … --replace`), which replaces it in place.
+
+**Why it hides:** the studio stays up and the report's state says `active`. The removal looks done until
+someone reads the `missing` field.
+
+---
+
 ## The checklist this reduces to
 
 - Open the app in a browser and use it. Do not infer working from responding.

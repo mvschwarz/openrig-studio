@@ -946,14 +946,11 @@ if (has("--enable")) {
 recordRegistration(has("--enable"));
 
 console.log(
-  `\nOK — registered, not yet active: the files are in place, and the running studio has not loaded them.`,
+  `\nOK — registered, not yet active until a studio loads it: the files are in place.`,
 );
-console.log(
-  `  Restart the studio (or let a runtime that watches .studio-release/extensions.json activate it), then VERIFY BY EFFECT:`,
-);
-console.log(`  the surface loads, its verbs answer, and its declared byte routes stream.`);
-if (MANAGED)
-  console.log(
-    `  Activation is reported, not assumed: node tools/studio-release.mjs inspect --workspace ${STUDIO}  (extensions.activation)`,
-  );
+// A running studio's runtime (release-managed or plain) watches .studio-release/extensions.json and activates the new marker within about a
+// second, with no restart; it reports the outcome for that marker in .runtime/extensions-status.json (active, or failed with its reason).
+console.log(`  A running studio activates it within about a second, with no restart. Its report: ${path.join(STUDIO, ".runtime", "extensions-status.json")}`);
+console.log(`  ("active", or "failed" with the reason). With no studio running, it loads at the next start.`);
+console.log(`  Then VERIFY BY EFFECT: the surface loads, its verbs answer, and its declared byte routes stream.`);
 console.log(`  "installed" is not "working" — open it.\n`);

@@ -37,12 +37,13 @@ npm exec --package=./openrig-create-studio-0.1.0.tgz -- create-studio my-surface
 ## Options
 
 ```
-create-studio <name> [--dir <parent>] [--glyph <char>] [--hint <text>]
+create-studio <name> [--app] [--dir <parent>] [--glyph <char>] [--hint <text>]
 ```
 
 | Option | Meaning |
 |---|---|
 | `<name>` | Project directory and surface id. Lowercase letters, digits and dashes. |
+| `--app` | Make an app instead of a surface (below). |
 | `--dir` | Where to create the project (default: current directory). |
 | `--glyph` | One-character rail glyph (default `◆`). |
 | `--hint` | One-line rail tooltip. |
@@ -51,10 +52,26 @@ create-studio <name> [--dir <parent>] [--glyph <char>] [--hint <text>]
 
 ```
 my-surface/
-  surface.html        the surface — one self-contained page, no build step
-  surfaces.row.json   the schema-valid manifest row that registers it
-  README.md           how to install it, and where the contract docs are
+  my-surface.html     the surface — one self-contained page, no build step
+  surfaces.json       the manifest with that one row, so it runs as-is
+  surfaces.row.json   the schema-valid row itself
+  studio.json         a minimal Studio config to boot it with
+  README.md           how to run it, and where the contract docs are
 ```
+
+With `--app`, an **app** that `tools/install-app.mjs` (or OpenRig's `rig ui install-app`) adds to a running Studio
+as it is:
+
+```
+my-app/
+  app/app.json            the manifest: the page, the verb it calls, the provider it needs
+  app/my-app.html         the page, reading its provider's verb on the Studio's origin
+  provider/provider.json  how the Studio runs the backend and which verbs it answers
+  provider/server.mjs     one read-only GET verb with sample items, to replace
+  README.md               how to add it and change it
+```
+
+It needs no root binding, so it starts on any Studio as soon as it's added.
 
 The emitted surface uses **only stable-classified** contract items: the
 `/api/contract` boot check, `/api/factory/state`, the `/api/events` change
