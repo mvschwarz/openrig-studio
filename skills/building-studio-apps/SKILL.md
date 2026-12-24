@@ -49,17 +49,35 @@ Most requests for a small app land on a studio that `tools/studio-release.mjs` i
 code: **never write your app into it.** It would read as vendor drift and the next upgrade
 would drop it. Your own apps live in `extensions/`, which upgrades keep.
 
+**Start from the scaffolder**, which emits an app this installer accepts as it is: `app/app.json`, its
+page, and a small provider with one verb and sample data, needing no root binding:
+
+```sh
+node <sdk>/create-studio/index.mjs <name> --app        # then make provider/server.mjs and app/<name>.html yours
+```
+
+**On OpenRig's own Studio** (the one `rig` runs), add it with one command. It runs this same installer
+against that Studio and answers with the Studio's report on it:
+
+```sh
+rig ui install-app ./<name>/app --provider ./<name>/provider      # "<NAME> is in Studio's Apps." or why it didn't start
+rig ui install-app ./<name>/app --provider ./<name>/provider --replace   # after you change it
+```
+
+**Any other studio:**
+
 ```sh
 OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs <app-dir> [--provider <provider-dir>] --enable
 OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs <app-dir> --force    # a later change to the same app
-node <sdk>/tools/studio-release.mjs inspect --workspace <studio>                  # extensions.mounted / .pending / .activation
 ```
 
 The installer validates, copies the app (and its own provider) into `extensions/apps|providers`,
 links it into the current code, and enables it. **It REGISTERS the app; it does not make it
-active.** The running studio loads it on restart, or when a runtime that watches
-`.studio-release/extensions.json` reports `extensions.activation.state: "active"` for the
-current marker. Until then, tell the person it is registered, not ready.
+active.** A running release-managed studio activates it within about a second, with no restart:
+its runtime watches `.studio-release/extensions.json` and reports the outcome for the new marker in
+`<studio>/.runtime/extensions-status.json` (`"active"`, or `"failed"` with the reason). With no studio
+running, it loads at the next start. Until the report says active, tell the person it is registered,
+not ready.
 
 **Done means by effect, on the app AND its provider:** the tab opens and draws, each declared
 `/api/` verb answers through the studio's own origin (not the provider's port), and byte routes
