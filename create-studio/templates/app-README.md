@@ -26,8 +26,9 @@ rig ui install-app ./app --provider ./provider
 It shows in Studio's Apps within a few seconds, with no restart. After you change it, add it again with `--replace`.
 If it was added but didn't start, the command says why.
 
-On a Studio you run yourself from the SDK, the same step is
-`OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs ./app --provider ./provider --enable`.
+On an OpenRig without `rig ui install-app` (0.8.4 and earlier), or on a Studio you run yourself from the SDK, the same step is
+`OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs ./app --provider ./provider --enable`. OpenRig's own Studio folder is
+`$OPENRIG_STUDIO_DIR` when set, otherwise `~/.openrig/studio` (or `$OPENRIG_HOME/studio`).
 
 ## Change it
 
