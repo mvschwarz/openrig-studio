@@ -142,7 +142,13 @@ cp -R my-studio/providers/studio-notes <appsRoot>/providers/
 OPENRIG_STUDIO_DIR=<your studio> node tools/install-app.mjs my-studio/apps/notes --enable
 ```
 
-`--enable` adds the app to `studio.json`. Restart the Studio and open the app: installed is not the same as working.
+`--enable` adds the app to `studio.json`, and a running Studio picks it up within about a second, with no restart.
+`<your studio>/.runtime/extensions-status.json` says whether it started (`active`) or why it didn't (`failed`). Then
+open the app: installed is not the same as working. A restart is needed only when the SDK or the shipped apps
+themselves change.
+
+To start a new app from nothing, `node create-studio/index.mjs my-app --app` makes one this step accepts as it is
+(its manifest, its page and a small provider). On OpenRig's own Studio, `rig ui install-app` adds it.
 
 ## 5. Connect your OpenRig team
 

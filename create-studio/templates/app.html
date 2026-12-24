@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{LABEL}}</title>
+<style>
+  /* Dark, like the Studio shell it sits in. */
+  :root { color-scheme: dark; --bg: #121214; --fg: rgba(255,255,255,.95); --muted: rgba(255,255,255,.6); --line: rgba(255,255,255,.12); --bad: #f08a8a; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 system-ui, sans-serif; }
+  header { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line); }
+  h1 { font-size: 17px; margin: 0; flex: 1; }
+  button { font: inherit; padding: 6px 12px; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); cursor: pointer; }
+  ul { list-style: none; margin: 0; padding: 8px 16px; }
+  li { padding: 10px 0; border-bottom: 1px solid var(--line); }
+  .meta { display: block; color: var(--muted); font-size: 12px; }
+  .notice { padding: 16px; color: var(--muted); }
+  .notice.bad { color: var(--bad); }
+</style>
+</head>
+<body>
+<header><h1>{{LABEL}}</h1><button id="refresh" type="button">Refresh</button></header>
+<p id="notice" class="notice" role="status">Loading…</p>
+<ul id="list" hidden></ul>
+<script>
+// Everything this page shows comes from its provider's verb, on the Studio's own origin (provider/server.mjs).
+(() => {
+  const VERB = {{VERB_JS}};
+  const $ = (id) => document.getElementById(id);
+  let seq = 0;
+  async function load() {
+    const mine = ++seq;
+    try {
+      const res = await fetch(VERB, { cache: "no-store" });
+      const body = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(body?.error ?? `${VERB} answered ${res.status}`);
+      if (mine !== seq) return;
+      const items = Array.isArray(body?.items) ? body.items : [];
+      $("notice").className = "notice";
+      $("notice").hidden = items.length > 0;
+      $("notice").textContent = "Nothing to show yet.";
+      $("list").hidden = items.length === 0;
+      $("list").replaceChildren(...items.map((item) => {
+        const li = document.createElement("li"), meta = document.createElement("span");
+        li.textContent = String(item.title ?? "");
+        meta.className = "meta"; meta.textContent = String(item.detail ?? "");
+        li.append(meta);
+        return li;
+      }));
+    } catch (e) {
+      if (mine !== seq) return;
+      $("list").hidden = true;
+      $("notice").hidden = false; $("notice").className = "notice bad";
+      $("notice").textContent = `Couldn't load: ${e.message}`;
+    }
+  }
+  $("refresh").addEventListener("click", load);
+  load();
+})();
+</script>
+</body>
+</html>

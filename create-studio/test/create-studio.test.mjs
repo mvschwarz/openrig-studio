@@ -506,6 +506,64 @@ test(
   },
 );
 
+// ------------------------------------------------------------ --app
+
+// An app is what install-app adds to a running Studio. These check the shape install-app reads (contract/app-manifest.md):
+// the manifest names an entry that exists, the provider it needs is the package the provider folder declares, and the
+// verbs the page calls are the verbs the provider answers. The installer itself runs in the SDK's own tests and the
+// Studio's; this keeps the scaffolder's side of that agreement.
+test("--app emits an app install-app can read: manifest, page, and a provider that answers the verb the page calls", async () => {
+  const dir = tmp();
+  const r = run(["week-releases", "--app", "--dir", dir, "--hint", 'say "hi" <b>']);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(r.stdout, /rig ui install-app .*week-releases\/app --provider .*week-releases\/provider/);
+  const root = path.join(dir, "week-releases");
+  const files = [];
+  const walk = (d) => { for (const e of fs.readdirSync(d, { withFileTypes: true })) e.isDirectory() ? walk(path.join(d, e.name)) : files.push(path.relative(root, path.join(d, e.name))); };
+  walk(root);
+  assert.deepEqual(files.sort(), [".gitignore", "README.md", "app/app.json", "app/week-releases.html", "provider/package.json", "provider/provider.json", "provider/server.mjs"]);
+
+  const app = JSON.parse(fs.readFileSync(path.join(root, "app", "app.json"), "utf8"));
+  const provider = JSON.parse(fs.readFileSync(path.join(root, "provider", "provider.json"), "utf8"));
+  const pkg = JSON.parse(fs.readFileSync(path.join(root, "provider", "package.json"), "utf8"));
+  assert.equal(app.id, "week-releases");
+  assert.equal(app.surface.hint, 'say "hi" <b>', "JSON built structurally: a hostile hint round-trips");
+  assert.ok(fs.existsSync(path.join(root, "app", app.surface.entry)), "the entry the manifest names exists");
+  assert.equal(app.surface.path, "/surfaces/week-releases.html");
+  assert.equal(app.provider.package, provider.package);
+  assert.equal(pkg.name, provider.package);
+  assert.deepEqual(Object.keys(app.calls), provider.verbs, "the page calls exactly what the provider answers");
+  assert.ok(provider.verbs.every((v) => v.startsWith("/api/")));
+  assert.equal(app.roots, undefined, "no root to bind: the starter runs on any Studio as soon as it's added");
+  assert.ok(fs.existsSync(path.join(root, "provider", provider.run.entry)));
+
+  const html = fs.readFileSync(path.join(root, "app", "week-releases.html"), "utf8");
+  assert.ok(html.includes(`const VERB = ${JSON.stringify(provider.verbs[0])};`), "the page fetches the provider's verb");
+  assert.doesNotMatch(html, /\{\{\w+\}\}/, "no unrendered token");
+
+  // The provider runs as the Studio runs it, and answers its verb with items the page can show.
+  const { spawn } = await import("node:child_process");
+  const net = await import("node:net");
+  const port = await new Promise((resolve) => { const s = net.createServer(); s.listen(0, "127.0.0.1", () => { const p = s.address().port; s.close(() => resolve(p)); }); });
+  const child = spawn(process.execPath, [path.join(root, "provider", provider.run.entry), ...provider.run.args.map((a) => a.replace("{{port}}", String(port)))], { stdio: ["ignore", "pipe", "pipe"] });
+  try {
+    await new Promise((resolve, reject) => { child.stdout.once("data", resolve); child.once("exit", (c) => reject(new Error(`provider exited ${c}`))); });
+    const res = await fetch(`http://127.0.0.1:${port}${provider.verbs[0]}`);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.ok(Array.isArray(body.items) && body.items.length > 0 && body.items.every((i) => typeof i.title === "string"));
+    assert.equal((await fetch(`http://127.0.0.1:${port}/api/other`)).status, 404);
+  } finally {
+    child.kill();
+  }
+});
+
+test("without --app the output is the surface project, unchanged", () => {
+  const dir = tmp();
+  assert.equal(run(["plain-one", "--dir", dir]).code, 0);
+  assert.deepEqual(fs.readdirSync(path.join(dir, "plain-one")).sort(), [".gitignore", "README.md", "plain-one.html", "studio.json", "surfaces.json", "surfaces.row.json"]);
+});
+
 // ------------------------------------------------------------ suite sanity
 
 test("positive control: this suite is capable of failing", () => {

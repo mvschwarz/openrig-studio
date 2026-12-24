@@ -23,6 +23,7 @@ import { fileURLToPath } from "node:url";
 import { admitName, admitDestination } from "./lib/admission.mjs";
 import { emitProject } from "./lib/emit.mjs";
 import { escapeHtml, toJsLiteral, assertMarkdownSafe, render } from "./lib/render.mjs";
+import { appFiles } from "./lib/app-template.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const TEMPLATES = path.join(HERE, "templates");
@@ -33,10 +34,12 @@ const VERSION = "0.1.0";
 const USAGE = `create-studio — scaffold an openrig studio surface (contract v${CONTRACT_VERSION})
 
 USAGE
-  create-studio <name> [--dir <parent>] [--glyph <char>] [--hint <text>]
+  create-studio <name> [--app] [--dir <parent>] [--glyph <char>] [--hint <text>]
 
   <name>          project directory and surface id: lowercase letters, digits
                   and dashes (e.g. my-surface)
+  --app           make an app (app.json, its page and a small provider) that
+                  install-app adds to a running Studio, instead of a surface
   --dir <parent>  where to create it (default: the current directory)
   --glyph <char>  one-character rail glyph (default: ◆)
   --hint <text>   one-line rail tooltip
@@ -60,12 +63,16 @@ function fail(message) {
 }
 
 function parseArgs(argv) {
-  const opts = { name: undefined, dir: process.cwd(), glyph: "◆", hint: undefined };
+  const opts = { name: undefined, dir: process.cwd(), glyph: "◆", hint: undefined, app: false };
   const rest = [];
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--help" || a === "-h") return { help: true };
     if (a === "--version" || a === "-v") return { version: true };
+    if (a === "--app") {
+      opts.app = true;
+      continue;
+    }
     if (a === "--dir" || a === "--glyph" || a === "--hint") {
       const value = argv[i + 1];
       if (value === undefined || value.startsWith("--")) {
@@ -147,7 +154,7 @@ function main() {
   // that safe. See lib/render.mjs for why escaping code spans would be wrong.
   assertMarkdownSafe({ ID: id, LABEL: label });
 
-  const files = {
+  const files = opts.app ? appFiles({ id, label, glyph: opts.glyph, hint, read }) : {
     // HTML context: escape every interpolated value. The one JS-string context
     // (`const TARGET_CONTRACT = ...`) takes a JSON-encoded *_JS token instead —
     // HTML-escaping there would emit a literal &quot; into executable code.
@@ -198,6 +205,17 @@ function main() {
   // (A "../../../.." chain is technically correct and useless to read.)
   const relative = path.relative(process.cwd(), result.dest);
   const rel = !relative ? "." : relative.startsWith("..") ? result.dest : relative;
+  if (opts.app) {
+    process.stdout.write(
+      `\ncreated ${rel}/  (an app, contract v${CONTRACT_VERSION})\n` +
+        result.files.map((f) => `  ${f}\n`).join("") +
+        `\nnext, with OpenRig running on this computer:\n` +
+        `  rig ui install-app ${rel}/app --provider ${rel}/provider\n` +
+        `It shows in Studio's Apps within a few seconds, no restart. After a change, add it again with --replace.\n` +
+        `${rel}/README.md has the details.\n`,
+    );
+    return;
+  }
   process.stdout.write(
     `\ncreated ${rel}/  (contract v${CONTRACT_VERSION})\n` +
       result.files.map((f) => `  ${f}\n`).join("") +
