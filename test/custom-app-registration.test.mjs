@@ -348,6 +348,37 @@ test("a managed install that fails validation writes nothing", (t) => {
   assert.deepEqual(fs.readFileSync(path.join(f.workspace, "studio.json")), config);
 });
 
+test(
+  "install refuses a release between Windows pointer renames",
+  { skip: process.platform !== "win32" },
+  (t) => {
+    const { root, workspace } = managed(t);
+    const current = path.join(workspace, ".studio-release/current");
+    const src = app(path.join(root, "src/notes"), "notes");
+    fs.renameSync(current, current + ".old-test");
+    const r = install(workspace, [src]);
+    assert.equal(fs.existsSync(current), false, "the installer must not create a replacement tree");
+    assert.equal(r.status, 1, r.stdout + r.stderr);
+    assert.match(r.stderr, /release.*retry/i);
+    fs.renameSync(current + ".old-test", current);
+    const retry = install(workspace, [src]);
+    assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+    assert.ok(fs.existsSync(path.join(workspace, "extensions/apps/notes/index.html")));
+  },
+);
+
+test("install creates an unmanaged appsRoot beside a release", (t) => {
+  const { root, workspace } = managed(t);
+  const appsRoot = ".studio-release-local";
+  fs.writeFileSync(path.join(workspace, "studio.json"), JSON.stringify({ apps: [], appsRoot }));
+  const r = install(workspace, [app(path.join(root, "src/notes"), "notes")]);
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.equal(
+    fs.readFileSync(path.join(workspace, appsRoot, "apps/notes/index.html"), "utf8"),
+    "notes-v1",
+  );
+});
+
 test("an unmanaged studio keeps the existing install into appsRoot", (t) => {
   const f = fixture(t),
     studio = path.join(f.root, "studio");

@@ -7,9 +7,10 @@
 //   1. composes the rail again into a staging folder (the same composer the boot uses);
 //   2. starts each new or changed extension provider on a fresh port, through the Studio's own child launcher (so it runs
 //      supervised, with the child key and whatever the server hooks add), and waits until it listens;
-//   3. swaps everything at once: the composition pointer the runtime and /vendor/ read, the routing tables, the manifest;
+//   3. swaps the composition pointer the runtime and /vendor/ read, the routing tables, the manifest;
 //   4. retires the providers it replaced, and reports the outcome for that marker in .runtime/extensions-status.json.
-// Anything that fails leaves the running apps exactly as they were, and is reported as "failed" for that marker; the next
+// Anything that fails before the swap leaves the running apps exactly as they were. On Windows a failed restore can
+// leave the pointer missing. Any failure is reported as "failed" for that marker; the next
 // marker is tried afresh. Base providers that no record names are never touched, and a change to the shipped SDK or Apps
 // themselves still needs the normal restart (reported, not attempted).
 //
@@ -22,6 +23,7 @@ import net from "node:net";
 import { randomUUID, createHash } from "node:crypto";
 import { composeRail, verbMatches } from "./compose-rail.mjs";
 import { isRuntimeOwned } from "../app/verbs.mjs";
+import { replaceLink } from "../lib/replace-link.mjs";
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 export const STATUS_SCHEMA = "openrig.extensions-activation/v0";
@@ -164,7 +166,8 @@ function extensionRows(rail, state, appsRoot) {
 }
 
 // The runtime and /vendor/ read the composed surfaces and vendor files through one pointer, .runtime/composition, so an
-// activation swaps them in a single rename. .runtime/surfaces and .runtime/vendor stay as links to it for tools that read
+// activation swaps them in a single rename (two on Windows, with a gap between them).
+// .runtime/surfaces and .runtime/vendor stay as links to it for tools that read
 // the old paths. Compositions a previous boot left behind are cleared first: the boot owns .runtime/ (studio.mjs refuses
 // to share it with a running Studio).
 export function liveComposition(studio, rail, initial, appsRoot) {
@@ -180,7 +183,7 @@ export function liveComposition(studio, rail, initial, appsRoot) {
   const link = path.join(root, "composition"),
     tmp = link + ".next-" + randomUUID();
   fs.symlinkSync(version, tmp, "dir");
-  fs.renameSync(tmp, link);
+  replaceLink(tmp, link);
   fs.symlinkSync(path.join(link, "surfaces"), path.join(root, "surfaces"), "dir");
   fs.symlinkSync(path.join(link, "vendor"), path.join(root, "vendor"), "dir");
   rail.surfacesOut = path.join(link, "surfaces");
@@ -411,8 +414,8 @@ export function refreshExtensions({
         tmp = link + ".next-" + randomUUID();
       const former = fs.realpathSync(link);
       fs.symlinkSync(staged, tmp, "dir");
-      fs.renameSync(tmp, link);
-      // One synchronous swap of the pointer and the routing tables: no request sees half of it.
+      replaceLink(tmp, link);
+      // One synchronous swap of the pointer and the routing tables: no request on this event loop sees half of it.
       for (const [pkg] of managed) ports.delete(pkg);
       managed.clear();
       // A restored shipped provider was started here, so it stays in this module's care (a later replacement retires it).
