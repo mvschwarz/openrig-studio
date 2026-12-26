@@ -80,10 +80,20 @@ const real = (p) => {
 // Managed = the release library installed this workspace AND appsRoot resolves into
 // its generations. Asked of the filesystem, not of a flag a caller could forget.
 const releaseDir = real(path.join(STUDIO, ".studio-release"));
-const MANAGED =
-  !!releaseDir &&
-  fs.existsSync(path.join(releaseDir, "installed.json")) &&
-  (real(appsRoot) || "").startsWith(releaseDir + path.sep);
+const receipt = releaseDir && path.join(releaseDir, "installed.json");
+// On Windows the receipt link survives the gap between the two renames of current.
+const installed =
+  receipt &&
+  (process.platform === "win32"
+    ? fs.lstatSync(receipt, { throwIfNoEntry: false })
+    : fs.existsSync(receipt));
+const resolvedAppsRoot = installed && real(appsRoot);
+const inRelease = (p) => p.startsWith(releaseDir + path.sep);
+if (process.platform === "win32" && installed && !resolvedAppsRoot && inRelease(appsRoot)) {
+  console.error("Cannot resolve the release appsRoot. Check the current release and retry.");
+  process.exit(1);
+}
+const MANAGED = !!resolvedAppsRoot && inRelease(resolvedAppsRoot);
 const EXTENSIONS = path.join(STUDIO, "extensions");
 const providerSource = valueOf("--provider") ? path.resolve(valueOf("--provider")) : null;
 if (has("--provider") && !valueOf("--provider")) {

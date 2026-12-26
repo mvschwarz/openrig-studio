@@ -447,11 +447,13 @@ export async function mergeAppsRoot(file, request, enable = false) {
       if (before === null ? now !== null : now === null || !before.equals(now))
         throw Error("studio.json changed concurrently; no field was changed.");
       fs.renameSync(temporary, file);
-      const dir = fs.openSync(path.dirname(file), "r");
-      try {
-        fs.fsyncSync(dir);
-      } finally {
-        fs.closeSync(dir);
+      if (process.platform !== "win32") {
+        const dir = fs.openSync(path.dirname(file), "r");
+        try {
+          fs.fsyncSync(dir);
+        } finally {
+          fs.closeSync(dir);
+        }
       }
     } finally {
       if (fd !== undefined) fs.closeSync(fd);
