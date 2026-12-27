@@ -75,7 +75,7 @@ OPENRIG_STUDIO_DIR=~/.openrig/studio node <sdk>/tools/install-app.mjs ./<name>/a
 
 ```sh
 OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs <app-dir> [--provider <provider-dir>] --enable
-OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs <app-dir> --force    # a later change to the same app
+OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs <app-dir> --force --enable    # a later change to the same app
 ```
 
 The installer validates, copies the app (and its own provider) into `extensions/apps|providers`,

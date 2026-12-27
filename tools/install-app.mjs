@@ -47,6 +47,21 @@ import {
 } from "../lib/releases/workspace.mjs";
 import { studioRoot } from "./studio-root.mjs";
 
+const USAGE = `usage: OPENRIG_STUDIO_DIR=<studio> node install-app.mjs <source-dir> [--provider <provider-dir>] [--enable] [--force] [--allow-outside-imports]
+       OPENRIG_STUDIO_DIR=<studio> node install-app.mjs --check <app-id>
+
+  --enable                 also add the app to studio.json's apps, so Studio lists it. Without it the app is
+                           registered (its files in place and linked) but not listed.
+  --provider <dir>         the app's own provider folder, installed with it.
+  --force                  replace an app that's already installed. Add --enable too if it isn't enabled yet.
+  --allow-outside-imports  install a provider that imports files from outside its own folder.
+  --check <app-id>         audit an installed app; changes nothing.`;
+// Before anything else (even before finding the Studio), so --help works from any folder.
+if (process.argv.slice(2).some((a) => a === "--help" || a === "-h")) {
+  console.log(USAGE);
+  process.exit(0);
+}
+
 // The studio directory is given, not assumed — this tool ships with the SDK
 // and installs into whatever studio you point it at. Never into a release, and
 // never the current folder by default (studio-root.mjs).
@@ -774,7 +789,7 @@ function copyTree(from, to) {
 const checkOnly = has("--check");
 const source = positional[0];
 if (!source) {
-  console.error("usage: install-app.mjs <source-dir> [--enable] | --check <app-id>");
+  console.error(USAGE);
   process.exit(2);
 }
 
@@ -945,12 +960,24 @@ if (has("--enable")) {
 }
 recordRegistration(has("--enable"));
 
-console.log(
-  `\nOK — registered, not yet active until a studio loads it: the files are in place.`,
-);
+// Installed without --enable and not in studio.json's apps: say so plainly, or the app looks installed and Studio never lists it.
+const enabledApps = Array.isArray(config.apps) ? config.apps : [];
+if (!has("--enable") && !enabledApps.includes(m.id)) {
+  console.log(
+    `\nNot enabled: ${m.id} isn't in studio.json's apps, so Studio won't list it. Run the same command again with --enable.`,
+  );
+}
+
+console.log(`\nOK — registered, not yet active until a studio loads it: the files are in place.`);
 // A running studio's runtime (release-managed or plain) watches .studio-release/extensions.json and activates the new marker within about a
 // second, with no restart; it reports the outcome for that marker in .runtime/extensions-status.json (active, or failed with its reason).
-console.log(`  A running studio activates it within about a second, with no restart. Its report: ${path.join(STUDIO, ".runtime", "extensions-status.json")}`);
-console.log(`  ("active", or "failed" with the reason). With no studio running, it loads at the next start.`);
-console.log(`  Then VERIFY BY EFFECT: the surface loads, its verbs answer, and its declared byte routes stream.`);
+console.log(
+  `  A running studio activates it within about a second, with no restart. Its report: ${path.join(STUDIO, ".runtime", "extensions-status.json")}`,
+);
+console.log(
+  `  ("active", or "failed" with the reason). With no studio running, it loads at the next start.`,
+);
+console.log(
+  `  Then VERIFY BY EFFECT: the surface loads, its verbs answer, and its declared byte routes stream.`,
+);
 console.log(`  "installed" is not "working" — open it.\n`);
