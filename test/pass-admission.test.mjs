@@ -698,7 +698,7 @@ test("people: two keys whose rule gives one id never share a person, even after 
   assert.equal(people.personOf({ email: "sam@evil.test" }), null);
 });
 
-test("people: an add whose link's save failed is linked after a restart, from the pending record written before the add (CodeRabbit JpvBb)", async (t) => {
+test("people: an add whose link's save failed is linked after a restart, from the pending record written before the add", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const listed = ["someone-else"];
@@ -861,7 +861,7 @@ test("x-openrig-conversation passes through by name with one value (an app's cha
   assert.ok(!two.rawHeaders.map((h) => String(h).toLowerCase()).includes("x-openrig-conversation"));
 });
 
-test("CodeRabbit's round on #33: an async onAct that rejects is contained; a header-rewrite failure is 'unavailable'; the person is resolved once", async (t) => {
+test("hardening: an async onAct that rejects is contained; a header-rewrite failure is 'unavailable'; the person is resolved once", async (t) => {
   const iss = await startIssuer(t);
   // An async onAct that rejects: logged, never an unhandled rejection.
   const lines = [];
@@ -927,7 +927,7 @@ test("CodeRabbit's round on #33: an async onAct that rejects is contained; a hea
   assert.equal(req.headers["x-openrig-person"], undefined, "the header and the principal agree");
 });
 
-test("CodeRabbit's round on #33: the child-key header can't be the person header; a pass that expires during the session check is refused", async () => {
+test("hardening: the child-key header can't be the person header; a pass that expires during the session check is refused", async () => {
   assert.throws(() => checkPersonHeader("x-openrig-studio-key"));
   let t = 1_000_000_000_000;
   const decide = createVerdict({
@@ -942,4 +942,61 @@ test("CodeRabbit's round on #33: the child-key header can't be the person header
     now: () => t,
   });
   assert.deepEqual(await decide({ "x-openrig-signin": "x" }), { ok: false, reason: "expired" });
+});
+
+test("people: a stale pending intent never binds a person another key now holds; a failed add clears its own, after a restart too", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const listed = [];
+  let failAdd = true;
+  const run = async (args) => {
+    if (args[2] === "list")
+      return JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) });
+    if (failAdd) throw new Error("Core is busy");
+    listed.push(args[3]);
+    return "";
+  };
+  const bound = path.join(dir, "bound.json");
+  // One id for two keys (the local part), so the collision is the rule's.
+  const rule = (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" });
+  let clock = 0;
+  const a = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    now: () => clock,
+  });
+  // A's add fails outright: Core doesn't have them, and A's pending intent is cleared.
+  assert.equal(await a.ensure({ email: "sam@a.test", access: "collaborator" }), false);
+  assert.deepEqual(boundStore(bound).read().pending, {}, "a failed add leaves no intent behind");
+  // A stale intent that wasn't cleared (a crash between the failed add and the clear): written by hand here.
+  boundStore(bound).save({ pending: { "sam@a.test": "sam" } });
+  // B registers the same id, and is linked to it.
+  failAdd = false;
+  const b = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    now: () => clock,
+  });
+  assert.equal(await b.ensure({ email: "sam@b.test", access: "collaborator" }), true);
+  // A tries again, in a restarted binder: its stale intent must not bind the person B holds.
+  clock += 61_000;
+  const a2 = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    now: () => clock,
+  });
+  assert.equal(await a2.ensure({ email: "sam@a.test", access: "collaborator" }), false);
+  assert.equal(a2.personOf({ email: "sam@a.test" }), null, "never two keys to one person");
+  assert.equal(a2.personOf({ email: "sam@b.test" }), "sam");
+  assert.equal(
+    boundStore(bound).read().pending["sam@a.test"],
+    undefined,
+    "the stale intent is dropped",
+  );
 });
