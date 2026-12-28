@@ -243,7 +243,8 @@ Who an app is being shown to. A framed app asks this runtime, not the shell.
 - **Where the person comes from:** only the identity header the deployment configures (`--identity-header` /
   `OPENRIG_STUDIO_IDENTITY_HEADER`), read on THIS request: the same seam `focus.by` uses (`focus.md`). The deployment sets it
   from its own idea of who is looking and strips any copy a client sends. The caller's own words (a query, a body, another
-  header) never name a person.
+  header) never name a person. Focus attribution reads the header the same way, so `focus.by` and this read name the same
+  person.
 - **`source: "none"`:** this runtime has no identity source, so `person` is always `null`.
 - **`source: "host"` with `person: null`:** a source is configured, but this request named no one. That's unknown, never a guess.
 - **The id:** the header's value, percent-decoded (header values are bytes, so an id that isn't plain ASCII arrives encoded).

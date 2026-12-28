@@ -466,3 +466,16 @@ test("a runtime nobody reports focus to answers an EMPTY record, and the marker 
 test("positive control: this suite is capable of failing", () => {
   assert.throws(() => assert.equal(1, 2));
 });
+
+test("the identity header is read one way for focus and for context: percent-decoded, and a value that can't be an id is no one", async (t) => {
+  // An app's GET /api/context and focus.by name the same person for every id. Header values are bytes, so a deployment whose ids
+  // aren't plain ASCII sends them percent-encoded, and both reads decode them the same way.
+  const s = await start({ identityHeader: "x-verified-user" });
+  t.after(() => s.stop());
+  await s.write({ surface: "canvas", by: "i-said-so" }, { "x-verified-user": "ren%C3%A9e" });
+  assert.equal((await s.read()).focus.by, "renée", "focus kept the encoded bytes while context decoded them");
+  await s.write({ surface: "canvas", by: "i-said-so" }, { "x-verified-user": "100%" });
+  assert.equal((await s.read()).focus.by, null, "a value that can't be an id named someone in focus but no one in context");
+  await s.write({ surface: "canvas", by: "i-said-so" }, { "x-verified-user": "real@example.com" });
+  assert.equal((await s.read()).focus.by, "real@example.com", "a plain id is read as it is");
+});

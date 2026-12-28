@@ -1401,7 +1401,8 @@ function filesSearch(q) {
 // ADD A ROUTE BY ADDING A ROW, then classify the verb in app/verbs.mjs.
 // A verb ending in `/` is a PREFIX, per the shared grammar (verbMatches).
 const CONTRACT_VERB = "/api/contract";
-// WHO A REQUEST NAMES: the identity header's value on THIS request, as an id. A deployment sets it from its own verified actor and
+// WHO A REQUEST NAMES: the identity header's value on THIS request, as an id. The one reading of that header: GET /api/context
+// and focus attribution both use it, so they name the same person. A deployment sets it from its own verified actor and
 // strips any copy a client sends (the same seam focus.by uses). Header values are bytes, so an id that isn't plain ASCII arrives
 // percent-encoded and is decoded here. Anything that can't be an id (bad encoding, control characters, over 128 characters, blank)
 // names no one: null, never a guess.
@@ -1449,12 +1450,9 @@ const API_ROUTES = [
           });
         }
         // Read at call time from THIS request. A header on one request says nothing
-        // about the next one.
-        const verified = IDENTITY_HEADER ? ctx.headers[IDENTITY_HEADER] || null : null;
-        const result = writeFocus(
-          patch,
-          typeof verified === "string" && verified ? verified : null,
-        );
+        // about the next one. Read through namedPerson, as GET /api/context reads it, so focus.by
+        // and an app's context name the same person for every id (percent-decoded; not an id: null).
+        const result = writeFocus(patch, namedPerson(ctx.headers));
         return sendJson(res, result.ok ? 200 : 400, result);
       }
       // The read the record never had. `?since=` is the change-signal contract,
