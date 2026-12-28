@@ -64,7 +64,7 @@ rig ui install-app ./<name>/app --provider ./<name>/provider      # "<NAME> is i
 rig ui install-app ./<name>/app --provider ./<name>/provider --replace   # after you change it
 ```
 
-On an OpenRig without that command (0.8.4 and earlier), run the installer yourself against OpenRig's Studio folder, which is
+On an OpenRig whose `rig ui` has no `install-app` command, run the installer yourself against OpenRig's Studio folder, which is
 `$OPENRIG_STUDIO_DIR` when set and otherwise `~/.openrig/studio` (or `$OPENRIG_HOME/studio`):
 
 ```sh
