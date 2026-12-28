@@ -7,3 +7,5 @@ package-lock.json
 # The HTML pages carry large inline scripts, and several tests read their
 # structure as text. They get formatted when those scripts move into modules.
 *.html
+# create-studio's templates hold {{...}} placeholders and aren't JavaScript until they're filled; the scaffold test runs them filled.
+create-studio/templates/
