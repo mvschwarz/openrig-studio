@@ -1413,11 +1413,17 @@ function namedPerson(headers) {
   if (typeof raw !== "string") return null;
   let id;
   try {
-    id = decodeURIComponent(raw).trim();
+    id = decodeURIComponent(raw);
   } catch {
     return null;
   }
-  return id && id.length <= PERSON_ID_MAX && !/[\u0000-\u001f\u007f]/.test(id) ? id : null;
+  // A control character anywhere (U+0000-U+001F, U+007F) names no one, checked BEFORE trimming: "%0Amaya" is never "maya".
+  for (const ch of id) {
+    const code = ch.codePointAt(0);
+    if (code <= 0x1f || code === 0x7f) return null;
+  }
+  id = id.trim();
+  return id && id.length <= PERSON_ID_MAX ? id : null;
 }
 const API_ROUTES = [
   // Who is this app being shown to? Only what the deployment's identity header says, read per request and never cached:
@@ -1427,12 +1433,22 @@ const API_ROUTES = [
     verb: "/api/context",
     handler: async (ctx, res) => {
       if (ctx.method !== "GET") {
-        res.writeHead(405, { "content-type": "application/json", allow: "GET", "cache-control": "no-store" });
+        res.writeHead(405, {
+          "content-type": "application/json",
+          allow: "GET",
+          "cache-control": "no-store",
+        });
         return res.end(JSON.stringify({ ok: false, error: "context is a read: GET it" }));
       }
       const id = namedPerson(ctx.headers);
       res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
-      return res.end(JSON.stringify({ ok: true, person: id ? { id } : null, source: IDENTITY_HEADER ? "host" : "none" }));
+      return res.end(
+        JSON.stringify({
+          ok: true,
+          person: id ? { id } : null,
+          source: IDENTITY_HEADER ? "host" : "none",
+        }),
+      );
     },
   },
   {

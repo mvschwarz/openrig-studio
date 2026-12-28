@@ -68,7 +68,7 @@ On an older OpenRig without that command, run the installer yourself against Ope
 `$OPENRIG_STUDIO_DIR` when set and otherwise `~/.openrig/studio` (or `$OPENRIG_HOME/studio`):
 
 ```sh
-OPENRIG_STUDIO_DIR=~/.openrig/studio node <sdk>/tools/install-app.mjs ./<name>/app --provider ./<name>/provider --enable
+OPENRIG_STUDIO_DIR="${OPENRIG_STUDIO_DIR:-${OPENRIG_HOME:-$HOME/.openrig}/studio}" node <sdk>/tools/install-app.mjs ./<name>/app --provider ./<name>/provider --enable
 ```
 
 **Any other studio:**

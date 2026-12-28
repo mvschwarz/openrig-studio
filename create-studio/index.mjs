@@ -214,8 +214,8 @@ function main() {
         `\nnext, with OpenRig running on this computer:\n` +
         `  rig ui install-app ${rel}/app --provider ${rel}/provider\n` +
         `It shows in Studio's Apps within a few seconds, no restart. After a change, add it again with --replace.\n` +
-        `On an OpenRig without that command (0.8.4 and earlier), the same step is:\n` +
-        `  OPENRIG_STUDIO_DIR=~/.openrig/studio node <sdk>/tools/install-app.mjs ${rel}/app --provider ${rel}/provider --enable\n` +
+        `On an OpenRig whose rig ui has no install-app command, the same step is:\n` +
+        `  OPENRIG_STUDIO_DIR="\${OPENRIG_STUDIO_DIR:-\${OPENRIG_HOME:-$HOME/.openrig}/studio}" node <sdk>/tools/install-app.mjs ${rel}/app --provider ${rel}/provider --enable\n` +
         `${rel}/README.md has the details.\n`,
     );
     return;

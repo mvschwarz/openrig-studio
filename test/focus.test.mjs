@@ -473,9 +473,17 @@ test("the identity header is read one way for focus and for context: percent-dec
   const s = await start({ identityHeader: "x-verified-user" });
   t.after(() => s.stop());
   await s.write({ surface: "canvas", by: "i-said-so" }, { "x-verified-user": "ren%C3%A9e" });
-  assert.equal((await s.read()).focus.by, "renée", "focus kept the encoded bytes while context decoded them");
+  assert.equal(
+    (await s.read()).focus.by,
+    "renée",
+    "focus kept the encoded bytes while context decoded them",
+  );
   await s.write({ surface: "canvas", by: "i-said-so" }, { "x-verified-user": "100%" });
-  assert.equal((await s.read()).focus.by, null, "a value that can't be an id named someone in focus but no one in context");
+  assert.equal(
+    (await s.read()).focus.by,
+    null,
+    "a value that can't be an id named someone in focus but no one in context",
+  );
   await s.write({ surface: "canvas", by: "i-said-so" }, { "x-verified-user": "real@example.com" });
   assert.equal((await s.read()).focus.by, "real@example.com", "a plain id is read as it is");
 });

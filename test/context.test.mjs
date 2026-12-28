@@ -35,10 +35,18 @@ async function start({ identityHeader } = {}) {
   fs.cpSync(path.join(REPO, "fixtures"), path.join(dir, "fixtures"), { recursive: true });
   const port = await freePort();
   const extra = identityHeader ? ["--identity-header", identityHeader] : [];
-  const proc = spawn(process.execPath, [path.join(dir, "app", "serve-studio.mjs"), "--port", String(port), ...extra], {
-    cwd: dir,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  // The runtime also reads its identity header from the environment: a runner that happens to set it must not turn "no source" into one.
+  const env = { ...process.env };
+  delete env.OPENRIG_STUDIO_IDENTITY_HEADER;
+  const proc = spawn(
+    process.execPath,
+    [path.join(dir, "app", "serve-studio.mjs"), "--port", String(port), ...extra],
+    {
+      cwd: dir,
+      env,
+      stdio: ["ignore", "pipe", "pipe"],
+    },
+  );
   const base = `http://127.0.0.1:${port}`;
   const deadline = Date.now() + 10_000;
   for (;;) {
@@ -55,7 +63,8 @@ async function start({ identityHeader } = {}) {
   }
   return {
     base,
-    get: (p, headers = {}, init = {}) => fetch(`${base}${p}`, { headers, cache: "no-store", ...init }),
+    get: (p, headers = {}, init = {}) =>
+      fetch(`${base}${p}`, { headers, cache: "no-store", ...init }),
     stop: () => {
       proc.kill();
       fs.rmSync(dir, { recursive: true, force: true });
@@ -64,22 +73,40 @@ async function start({ identityHeader } = {}) {
 }
 
 test("context is runtime-owned and advertised: a provider can't answer it, and an app can check for it", async (t) => {
-  assert.equal(isRuntimeOwned("/api/context"), true, "a sole provider would otherwise be handed the read and the runtime never asked");
+  assert.equal(
+    isRuntimeOwned("/api/context"),
+    true,
+    "a sole provider would otherwise be handed the read and the runtime never asked",
+  );
   const s = await start();
   t.after(() => s.stop());
   const contract = await (await s.get("/api/contract")).json();
-  assert.ok(contract.capabilities.includes("context.read"), "an app finds it by the documented capability check");
+  assert.ok(
+    contract.capabilities.includes("context.read"),
+    "an app finds it by the documented capability check",
+  );
   assert.ok(contract.runtime.routes.includes("/api/context"));
 });
 
 test("no identity source: person null and source none, the same whatever the caller sends", async (t) => {
   const s = await start();
   t.after(() => s.stop());
-  for (const [p, headers] of [["/api/context", {}], ["/api/context?person=maya", { "x-openrig-person": "maya" }]]) {
+  for (const [p, headers] of [
+    ["/api/context", {}],
+    ["/api/context?person=maya", { "x-openrig-person": "maya" }],
+  ]) {
     const r = await s.get(p, headers);
     assert.equal(r.status, 200);
-    assert.equal(r.headers.get("cache-control"), "no-store", "a cached answer would name the wrong person");
-    assert.deepEqual(await r.json(), { ok: true, person: null, source: "none" }, `${p} with ${JSON.stringify(headers)}`);
+    assert.equal(
+      r.headers.get("cache-control"),
+      "no-store",
+      "a cached answer would name the wrong person",
+    );
+    assert.deepEqual(
+      await r.json(),
+      { ok: true, person: null, source: "none" },
+      `${p} with ${JSON.stringify(headers)}`,
+    );
   }
 });
 
@@ -87,21 +114,54 @@ test("an identity source: the person it names on THIS request; none named is nul
   const s = await start({ identityHeader: "x-openrig-person" });
   t.after(() => s.stop());
   const read = async (headers, p = "/api/context") => (await s.get(p, headers)).json();
-  assert.deepEqual(await read({ "x-openrig-person": "maya" }), { ok: true, person: { id: "maya" }, source: "host" });
-  assert.deepEqual(await read({}), { ok: true, person: null, source: "host" }, "configured, but this request named no one");
-  assert.deepEqual(await read({}, "/api/context?person=maya"), { ok: true, person: null, source: "host" }, "a query names no one");
+  assert.deepEqual(await read({ "x-openrig-person": "maya" }), {
+    ok: true,
+    person: { id: "maya" },
+    source: "host",
+  });
+  assert.deepEqual(
+    await read({}),
+    { ok: true, person: null, source: "host" },
+    "configured, but this request named no one",
+  );
+  assert.deepEqual(
+    await read({}, "/api/context?person=maya"),
+    { ok: true, person: null, source: "host" },
+    "a query names no one",
+  );
   // Header values are bytes: a deployment percent-encodes an id that isn't plain ASCII, and the read decodes it.
-  assert.deepEqual(await read({ "x-openrig-person": "ren%C3%A9e" }), { ok: true, person: { id: "renée" }, source: "host" });
+  assert.deepEqual(await read({ "x-openrig-person": "ren%C3%A9e" }), {
+    ok: true,
+    person: { id: "renée" },
+    source: "host",
+  });
   // An id that can't be one (malformed encoding, control characters, over 128 characters) names no one.
-  for (const bad of ["%E0%A4%A", "a%0Ab", "x".repeat(129), "   "]) {
-    assert.deepEqual(await read({ "x-openrig-person": bad }), { ok: true, person: null, source: "host" }, JSON.stringify(bad));
+  // A control character anywhere names no one, at either end too: never trimmed away into "maya".
+  for (const bad of [
+    "%E0%A4%A",
+    "a%0Ab",
+    "%0Amaya",
+    "maya%0D",
+    "%09maya%09",
+    "x".repeat(129),
+    "   ",
+  ]) {
+    assert.deepEqual(
+      await read({ "x-openrig-person": bad }),
+      { ok: true, person: null, source: "host" },
+      JSON.stringify(bad),
+    );
   }
 });
 
 test("context is a read: any other method is refused, and nothing changes", async (t) => {
   const s = await start({ identityHeader: "x-openrig-person" });
   t.after(() => s.stop());
-  const r = await s.get("/api/context", { "content-type": "application/json", "x-openrig-person": "maya" }, { method: "POST", body: "{}" });
+  const r = await s.get(
+    "/api/context",
+    { "content-type": "application/json", "x-openrig-person": "maya" },
+    { method: "POST", body: "{}" },
+  );
   assert.equal(r.status, 405);
   assert.equal((await r.json()).ok, false);
 });
