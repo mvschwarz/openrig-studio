@@ -60,9 +60,12 @@ if(process.argv[2]==='yes')d.appsRoot+='-changed';const t=p+'.temp';fs.writeFile
     holder.stdin.end("release\n");
     const code = await ended;
     assert.equal(code, changedRoot ? 1 : 0, log);
-    // Registered, never "enabled": the plain line and the command that finishes it.
+    // Installed, not enabled: the plain line and the command that finishes it.
     if (changedRoot) {
-      assert.match(log, /Registered, but not confirmed as turned on: counter's files are in place/);
+      assert.match(
+        log,
+        /The app was installed but could not be enabled: counter's files are in place/,
+      );
       assert.match(
         log,
         /finish with:\n  OPENRIG_STUDIO_DIR=(?:'[^']*'|\S+) node (?:'[^']*'|\S+)install-app\.mjs (?:'[^']*'|\S+) --enable --force/,

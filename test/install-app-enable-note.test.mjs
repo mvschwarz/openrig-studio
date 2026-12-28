@@ -149,8 +149,10 @@ test("an enable that fails: registered but not turned on, with the command that 
   assert.match(r.stderr, /apps is not a list; no field was changed\./);
   assert.match(
     r.stderr,
-    /Registered, but not confirmed as turned on: probe's files are in place, and studio\.json's apps couldn't be saved\./,
+    /The app was installed but could not be enabled: probe's files are in place, and studio\.json's apps couldn't be saved\./,
   );
+  // Core's `rig ui install-app` reads these words as a partial add (files in place), never a refusal: keep them.
+  assert.match(r.stderr, /was installed but could not be enabled/);
   assert.match(
     r.stderr,
     // A quoted word is one word too (a temporary folder with a space).

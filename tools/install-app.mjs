@@ -970,10 +970,10 @@ if (ENABLE) {
     enabled = { status: 1, stderr: e.message };
   }
   if (enabled.status !== 0) {
-    // Registered, never "enabled": say what happened and the one command that finishes it.
+    // Installed, not enabled (the words Core reads as a partial add): say what happened and the one command that finishes it.
     console.error(
       (enabled.stderr || "The settings could not be saved.").trim() +
-        `\nRegistered, but not confirmed as turned on: ${m.id}'s files are in place, and studio.json's apps couldn't be saved.` +
+        `\nThe app was installed but could not be enabled: ${m.id}'s files are in place, and studio.json's apps couldn't be saved.` +
         `\nResolve the settings error above, then finish with:\n  ${againCommand()}${has("--force") ? "" : " --force"}`,
     );
     recordRegistration(false);
