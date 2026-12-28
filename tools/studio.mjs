@@ -762,6 +762,13 @@ console.log("  key     : the runtime and providers answer only this process (a n
 const supervisor = createSupervisor();
 // Refusal and unexpected exits stop only this startup's own children.
 process.once("exit", () => supervisor.stop("SIGTERM"));
+// This Studio's own setting for its viewer socket never passes to a child: a Studio started from one of its terminals would otherwise
+// claim the same path.
+const parentEnv = () => {
+  const e = { ...process.env };
+  delete e.STUDIO_VIEWER_SOCKET;
+  return e;
+};
 const spawnChild = (label, file, args, env, meta = {}) =>
   supervisor.start(
     label,
@@ -769,7 +776,7 @@ const spawnChild = (label, file, args, env, meta = {}) =>
     ["--import", CHILD_GUARD, ...hooks.child.nodeArgs(), file, ...args],
     {
       stdio: "inherit",
-      env: { ...process.env, ...hooks.child.env(), STUDIO_MODE: MODE, ...env, [KEY_ENV]: childKey },
+      env: { ...parentEnv(), ...hooks.child.env(), STUDIO_MODE: MODE, ...env, [KEY_ENV]: childKey },
     },
     meta,
   );
@@ -787,7 +794,7 @@ const spawnRaw = (label, cmd, args, env, meta = {}, opts = {}) =>
     label,
     cmd,
     args,
-    { stdio: "inherit", ...opts, env: { ...process.env, ...env } },
+    { stdio: "inherit", ...opts, env: { ...parentEnv(), ...env } },
     meta,
   );
 // The owner's shell terminal, when this Studio started it (autoShellSocket above). The socket's folder is this Studio's own,

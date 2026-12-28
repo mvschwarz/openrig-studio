@@ -26,7 +26,7 @@ import {
   stripClientIdentity,
   VIEWER_HEADER,
 } from "../tools/server-hooks.mjs";
-import { prepareOwnerSocket } from "../lib/owner-socket.mjs";
+import { prepareOwnerSocket, listenOwnerSocket } from "../lib/owner-socket.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const delay = (n) => new Promise((r) => setTimeout(r, n));
@@ -325,7 +325,7 @@ function fixture(t) {
   });
   write(
     path.join(apps, "providers/echo/server.mjs"),
-    "import http from'node:http';http.createServer((q,s)=>{s.setHeader('content-type','application/json');s.end(JSON.stringify({headers:q.headers,argv:process.execArgv,env:process.env.HOOK_CHILD_ENV??null}))}).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1')",
+    "import http from'node:http';http.createServer((q,s)=>{s.setHeader('content-type','application/json');s.end(JSON.stringify({headers:q.headers,argv:process.execArgv,env:process.env.HOOK_CHILD_ENV??null,viewerSocketEnv:process.env.STUDIO_VIEWER_SOCKET??null}))}).listen(Number(process.argv[process.argv.indexOf('--port')+1]),'127.0.0.1')",
   );
   const children = [];
   t.after(async () => {
@@ -1162,6 +1162,11 @@ test("a real Studio with a viewer socket: the viewer reaches a provider as x-ope
   assert.equal(echo.headers[VIEWER_HEADER], undefined);
   assert.equal(echo.headers["x-openrig-conversation"], "c1", "the conversation key reaches collab");
   assert.equal(
+    echo.viewerSocketEnv,
+    null,
+    "a child never inherits the viewer socket's setting (it would claim the same path)",
+  );
+  assert.equal(
     echo.headers["x-openrig-person"],
     undefined,
     "no person is known from a viewer: none written, the client's dropped",
@@ -1216,4 +1221,95 @@ test("a viewer socket is off behind server hooks (they own identity), and with a
   const bad = await g.start({ viewerSocket: "relative/viewer.sock" });
   await bad.ready();
   assert.match(bad.log(), /viewer socket off: the viewer socket's path must be absolute/);
+});
+
+// Hardening of the viewer socket: one request per connection, no takeover, real parents.
+const rawOnSocket = (sock, text) =>
+  new Promise((resolve) => {
+    const c = net.connect({ path: sock }, () => c.write(text));
+    let out = "";
+    c.on("data", (d) => {
+      out += d;
+    });
+    c.on("close", () => resolve(out));
+    c.on("error", () => resolve(out));
+    setTimeout(() => c.destroy(), 1500);
+  });
+const ownerDir = (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "osk-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const d = path.join(root, "v");
+  fs.mkdirSync(d, { mode: 0o700 });
+  return { root, sock: path.join(d, "o.sock") };
+};
+
+test("the owner socket takes one request per connection: an unframed body holding a request line is never a second request", async (t) => {
+  const { sock } = ownerDir(t),
+    seen = [];
+  const l = await listenOwnerSocket(sock, (q, s) => {
+    seen.push(`${q.method} ${q.url}`);
+    q.resume();
+    q.on("end", () => s.end("ok"));
+  });
+  t.after(() => l.close());
+  // A DELETE with no framing header, its body a raw second request (what an unframed client sends).
+  await rawOnSocket(
+    sock,
+    'DELETE /api/y HTTP/1.1\r\nHost: localhost\r\n\r\nPOST /api/x HTTP/1.1\r\nHost: localhost\r\nx-openrig-viewer: {"email":"owner@example.test","owner":true}\r\ncontent-length: 0\r\n\r\n',
+  );
+  await delay(100);
+  assert.deepEqual(seen, ["DELETE /api/y"]);
+});
+
+test("the owner socket never takes over a live one, and closing it never removes another listener's path; a stale one is replaced", async (t) => {
+  const { sock } = ownerDir(t);
+  const a = await listenOwnerSocket(sock, (_q, s) => s.end("a"));
+  await assert.rejects(() => listenOwnerSocket(sock, (_q, s) => s.end("b")), /already listening/);
+  assert.equal(
+    await new Promise((r) =>
+      http.get({ socketPath: sock, path: "/" }, (res) => {
+        let b = "";
+        res.on("data", (d) => (b += d));
+        res.on("end", () => r(b));
+      }),
+    ),
+    "a",
+    "the first still answers",
+  );
+  // Someone removed the path and a second listener took it: the first's close leaves the second's alone.
+  fs.unlinkSync(sock);
+  const b = await listenOwnerSocket(sock, (_q, s) => s.end("b"));
+  t.after(() => b.close());
+  a.close();
+  assert.ok(fs.existsSync(sock), "the second listener's socket is still there");
+  assert.equal(
+    await new Promise((r) =>
+      http.get({ socketPath: sock, path: "/" }, (res) => {
+        let x = "";
+        res.on("data", (d) => (x += d));
+        res.on("end", () => r(x));
+      }),
+    ),
+    "b",
+  );
+});
+
+test("the folders above the owner socket are checked as they really are: a linked folder's real parents too", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "osl-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const open = path.join(root, "open");
+  fs.mkdirSync(open);
+  fs.chmodSync(open, 0o777); // writable by anyone, not sticky
+  const real = path.join(open, "real");
+  fs.mkdirSync(real, { mode: 0o755 });
+  const safe = path.join(root, "safe");
+  fs.mkdirSync(safe, { mode: 0o755 });
+  fs.symlinkSync(real, path.join(safe, "link"));
+  const v = path.join(real, "v");
+  fs.mkdirSync(v, { mode: 0o700 });
+  assert.throws(
+    () => prepareOwnerSocket(path.join(safe, "link", "v", "o.sock")),
+    /writable by another user/,
+    "reached through a link, its real parent is open",
+  );
 });
