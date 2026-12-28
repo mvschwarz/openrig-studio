@@ -37,18 +37,19 @@ Each process keeps its own `persistFile` (and its own kept-keys file, if it keep
 | `origins` | The `https` origins this Studio is opened at. A request whose `Origin` isn't one of them is refused (`403`, `closed`). |
 | `admits(v)` | **Required.** The operator's rule for a verified pass: `true`, or `"access"` / `"workspace"` to refuse. `access` and `workspace` are labels, never permission inputs (`signed-pass.md`), so the operator says which passes it admits: `admitAnyVerified`, `admitOnly({ access, workspace })`, or its own. `admitOnly` fails closed: a malformed or empty rule throws when it's built. A rule that throws is a door error (`unavailable`). |
 | `people` | `createPeople(...)` (below), or none: then no principal names a person. |
-| `personHeader` | The SDK's configured person header (`--identity-header`), when it has one. It must be a header name of its own: not one the rewrite keeps (`x-openrig-conversation` included), not the pass and not `x-openrig-identity` (checked when the admission is built). |
+| `personHeader` | The SDK's configured person header (`--identity-header`), when it has one. It must be a header name of its own: not one the rewrite keeps (`x-openrig-conversation` included), not the pass, not `x-openrig-identity` and not the SDK's child key header `x-openrig-studio-key` (checked when the admission is built). |
 | `dropCookie(name)` | The operator's own sign-in cookies: never passed to apps. |
 | `words`, `unavailableWords`, `name` | The refusal words (each key replaces a neutral default that names no service, with the default's type, checked when built) and this Studio's name in them. |
-| `onAct(req, socket?)` | Called in the UI host on a person's own act that was admitted: a write, a page navigation, a socket. A callback that throws is logged and never fails the request. |
+| `onAct(req, socket?)` | Called in the UI host on a person's own act that was admitted: a write, a page navigation, a socket. A callback that throws, or returns a promise that rejects, is logged and never fails the request. |
 | `deadlineMs` | Default `1800`, and never more than `1900`: under the host's own 2-second admission bound. |
 
 ## The verdict
 
 In order: the pass (`x-openrig-signin`, verified as `signed-pass.md` says), then the operator's rule, then the person's session at the
-issuer. The rule decides before the issuer is asked, so a refused pass costs no session ask. The verdict races a deadline
+issuer. The rule decides before the issuer is asked, so a refused pass costs no session ask. A pass that expires while the session is
+checked is refused as `expired`. The verdict races a deadline
 (`DEADLINE_MS`, 1800 ms): a verdict not settled by then is `unavailable` (reason `deadline`), and the ask carries on so the next request
-finds it. If the admission's own check throws, the answer is `unavailable` (reason `door error`), never a sign-out.
+finds it. If the admission's own check throws, or its header rewrite does, the answer is `unavailable` (reason `door error`), never a sign-out.
 
 **No exemption.** No loopback address, `Host` or local origin admits a request without a verified pass. Requests the UI host forwards
 to the SDK arrive on loopback with the browser's credentials, and are decided by those.
@@ -101,3 +102,10 @@ when the issuer says the session ended.
   added that person itself for that same key. Two keys whose rule gives one id never share a person. People are shown to everyone admitted, so an id match alone would let one person claim another's.
 - `canAdd(v)` says who may be registered (default: `access === "collaborator"`). `addsPerDay` caps new people per access label, and
   only an add that succeeded counts.
+- **An add whose link wasn't saved:** before it adds someone, the binder saves its intent (`pending` in the bound file, key to id), and
+  only after the host's list showed that id absent. If the add lands but the link's save fails, a later `ensure`, after a restart too,
+  finds its own pending record and links them. If even the intent can't be saved, the add goes ahead and this process links them on
+  its next try (only that case doesn't survive a restart). A pending record is never taken as
+  proof about a person the host listed before it was written.
+- **Repairing one left unlinked by an older binder** (an add whose link failed before pending records existed): add the link to the bound
+  file by hand, `"people": { "<key>": "<person id>" }`, 0600, as the user the host runs as, then reload the page.

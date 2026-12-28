@@ -12,6 +12,7 @@ import { createPassVerifier } from "../lib/signed-pass/verifier.mjs";
 import { createSubjectState } from "../lib/signed-pass/subject-state.mjs";
 import { createAdmission, whereOf } from "../lib/pass-admission/admission.mjs";
 import {
+  createVerdict,
   admitOnly,
   admitAnyVerified,
   DEADLINE_MS,
@@ -23,7 +24,7 @@ import {
   identityFrom,
   checkPersonHeader,
 } from "../lib/pass-admission/headers.mjs";
-import { createPeople } from "../lib/pass-admission/people.mjs";
+import { createPeople, boundStore } from "../lib/pass-admission/people.mjs";
 
 // An e-mail outside Latin-1, from character codes so the file stays ASCII.
 const NON_LATIN_EMAIL = `zo${String.fromCharCode(0xeb)}.${String.fromCharCode(0x674e)}@example.test`;
@@ -656,6 +657,20 @@ test("the deadline can't be set past the host's 2 s bound; a throwing onAct neve
   assert.ok(lines.some((l) => /onAct failed \(marker\)/.test(l)));
 });
 
+/** A bound store whose final link save fails (deterministically, unlike directory permissions, which root ignores): the pending save
+ *  before an add succeeds, the save that links someone throws. */
+function failingLinkStore(file) {
+  const real = boundStore(file);
+  return {
+    read: real.read,
+    file,
+    save: (add) => {
+      if (add.people) throw new Error("disk full");
+      return real.save(add);
+    },
+  };
+}
+
 test("people: two keys whose rule gives one id never share a person, even after an add whose link wasn't saved", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -665,18 +680,15 @@ test("people: two keys whose rule gives one id never share a person, even after 
     args[2] === "list"
       ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
       : (listed.push(args[3]), "");
-  // An id rule that two keys share: the e-mail's local part.
+  // An id rule that two keys share: the e-mail's local part. The first key's add lands in Core, but its link's save fails.
   const people = createPeople({
     personOf: (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" }),
     boundFile: bound,
     run,
     canAdd: () => true,
+    store: failingLinkStore(bound),
   });
-  // The first key's add lands in Core but its link isn't saved (the folder can't be written yet).
-  fs.writeFileSync(bound, "{}");
-  fs.chmodSync(dir, 0o500);
   assert.equal(await people.ensure({ email: "sam@corp.test", access: "collaborator" }), false);
-  fs.chmodSync(dir, 0o700);
   assert.deepEqual(listed, ["sam"]);
   assert.equal(
     await people.ensure({ email: "sam@evil.test", access: "collaborator" }),
@@ -684,6 +696,89 @@ test("people: two keys whose rule gives one id never share a person, even after 
     "another key never takes the id this binder added for the first",
   );
   assert.equal(people.personOf({ email: "sam@evil.test" }), null);
+});
+
+test("people: an add whose link's save failed is linked after a restart, from the pending record written before the add (CodeRabbit JpvBb)", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const listed = ["someone-else"];
+  const bound = path.join(dir, "bound.json");
+  const run = async (args) =>
+    args[2] === "list"
+      ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+      : (listed.push(args[3]), "");
+  const rule = (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" });
+  const first = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    store: failingLinkStore(bound),
+  });
+  assert.equal(await first.ensure({ email: "sam@corp.test", access: "collaborator" }), false);
+  assert.deepEqual(listed, ["someone-else", "sam"], "the add landed");
+  assert.deepEqual(
+    boundStore(bound).read().pending,
+    { "sam@corp.test": "sam" },
+    "its intent was saved before it",
+  );
+  // A restart: a new binder, with no memory of the add, and saves that work again.
+  const later = createPeople({ personOf: rule, boundFile: bound, run, canAdd: () => true });
+  assert.equal(
+    await later.ensure({ email: "sam@corp.test", access: "collaborator" }),
+    true,
+    "linked from its own pending record",
+  );
+  assert.equal(later.personOf({ email: "sam@corp.test" }), "sam");
+  assert.deepEqual(
+    boundStore(bound).read().pending,
+    {},
+    "the pending record is cleared once linked",
+  );
+  // A person Core listed before any pending record: never claimed, after a restart too.
+  assert.equal(
+    await later.ensure({ email: "someone-else@corp.test", access: "collaborator" }),
+    false,
+  );
+  assert.equal(later.personOf({ email: "someone-else@corp.test" }), null);
+});
+
+test("people: when even the add's intent can't be saved, the add goes ahead and this process links them on the next try", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const listed = [];
+  const run = async (args) =>
+    args[2] === "list"
+      ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+      : (listed.push(args[3]), "");
+  const bound = path.join(dir, "bound.json");
+  let writable = false;
+  const real = boundStore(bound);
+  const store = {
+    read: real.read,
+    save: (add) => {
+      if (!writable) throw new Error("read-only");
+      return real.save(add);
+    },
+  };
+  let clock = 0;
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: "x", displayName: "X" }),
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    store,
+    now: () => clock,
+  });
+  assert.equal(await people.ensure({ email: "x@corp.test", access: "collaborator" }), false);
+  assert.deepEqual(listed, ["x"], "added, as before");
+  writable = true;
+  clock += 61_000;
+  assert.equal(
+    await people.ensure({ email: "x@corp.test", access: "collaborator" }),
+    true,
+    "linked on the next try in this process",
+  );
 });
 
 test("people: keys are normalised by the operator's rule, and a key like 'constructor' is just a key", async (t) => {
@@ -764,4 +859,87 @@ test("x-openrig-conversation passes through by name with one value (an app's cha
   await a.admission.http(two, {}, () => {});
   assert.equal(two.headers["x-openrig-conversation"], undefined);
   assert.ok(!two.rawHeaders.map((h) => String(h).toLowerCase()).includes("x-openrig-conversation"));
+});
+
+test("CodeRabbit's round on #33: an async onAct that rejects is contained; a header-rewrite failure is 'unavailable'; the person is resolved once", async (t) => {
+  const iss = await startIssuer(t);
+  // An async onAct that rejects: logged, never an unhandled rejection.
+  const lines = [];
+  const unhandled = [];
+  const onUnhandled = (e) => unhandled.push(e);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(() => process.off("unhandledRejection", onUnhandled));
+  const ask = await serve(
+    t,
+    admissionFor(t, iss, "ui", {
+      onAct: async () => {
+        throw new Error("async marker");
+      },
+      log: (l) => lines.push(l),
+    }).a,
+  );
+  const r = await ask("/", {
+    pass: iss.pass().token,
+    headers: { accept: "text/html", "sec-fetch-mode": "navigate" },
+  });
+  assert.equal(r.status, 200);
+  await new Promise((done) => setTimeout(done, 20));
+  assert.deepEqual(unhandled, []);
+  assert.ok(lines.some((l) => /onAct failed \(async marker\)/.test(l)));
+  // A header rewrite that throws (a frozen header list): the admission's own unavailable, never a throw out of admission.
+  const sdk = admissionFor(t, iss, "sdk").a;
+  const p = iss.pass({ email: "f@example.test" });
+  const frozen = {
+    method: "GET",
+    url: "/api/x",
+    rawHeaders: Object.freeze(["x-openrig-signin", p.token]),
+    headers: { "x-openrig-signin": p.token },
+  };
+  let status = 0;
+  await sdk.admission.http(
+    frozen,
+    {
+      writeHead(s) {
+        status = s;
+      },
+      end() {},
+    },
+    () => assert.fail("admitted"),
+  );
+  assert.equal(status, 503);
+  // One resolution per request: a lookup that would change between two calls can't split the header from the principal.
+  let calls = 0;
+  const people = { personOf: () => (++calls === 1 ? null : "member"), ensure: async () => false };
+  const one = admissionFor(t, iss, "sdk", { people, personHeader: "x-openrig-person" }).a;
+  const q = iss.pass({ email: "g@example.test" });
+  const req = {
+    method: "GET",
+    url: "/api/x",
+    rawHeaders: ["x-openrig-signin", q.token],
+    headers: { "x-openrig-signin": q.token },
+  };
+  let principal = null;
+  await one.admission.http(req, {}, (pr) => {
+    principal = pr;
+  });
+  assert.equal(calls, 1);
+  assert.equal(principal.person, undefined);
+  assert.equal(req.headers["x-openrig-person"], undefined, "the header and the principal agree");
+});
+
+test("CodeRabbit's round on #33: the child-key header can't be the person header; a pass that expires during the session check is refused", async () => {
+  assert.throws(() => checkPersonHeader("x-openrig-studio-key"));
+  let t = 1_000_000_000_000;
+  const decide = createVerdict({
+    verify: async () => ({ ok: true, sub: "s", session: "e", exp: t / 1000 + 1 }),
+    sessions: {
+      check: async () => {
+        t += 2000;
+        return { ok: true };
+      },
+    },
+    admits: admitAnyVerified,
+    now: () => t,
+  });
+  assert.deepEqual(await decide({ "x-openrig-signin": "x" }), { ok: false, reason: "expired" });
 });
