@@ -26,8 +26,18 @@ export function appFiles({ id, label, glyph, hint, read }) {
     calls: { [verb]: { required: true } },
     provider: { package: pkg, required: true },
   };
-  const provider = { package: pkg, run: { entry: "server.mjs", args: ["--port", "{{port}}"] }, verbs: [verb] };
-  const packageJson = { name: pkg, version: "0.1.0", private: true, type: "module", description: `The backend for the ${label} Studio app.` };
+  const provider = {
+    package: pkg,
+    run: { entry: "server.mjs", args: ["--port", "{{port}}"] },
+    verbs: [verb],
+  };
+  const packageJson = {
+    name: pkg,
+    version: "0.1.0",
+    private: true,
+    type: "module",
+    description: `The backend for the ${label} Studio app.`,
+  };
   const json = (value) => JSON.stringify(value, null, 2) + "\n";
   const vars = { ID: id, LABEL: label, VERB: verb, PACKAGE: pkg };
   return {
@@ -39,7 +49,11 @@ export function appFiles({ id, label, glyph, hint, read }) {
     ),
     "provider/provider.json": json(provider),
     "provider/package.json": json(packageJson),
-    "provider/server.mjs": render(read("app-server.mjs"), { ID_JS: toJsLiteral(id), VERB_JS: toJsLiteral(verb) }, (value) => value),
+    "provider/server.mjs": render(
+      read("app-server.mjs"),
+      { ID_JS: toJsLiteral(id), VERB_JS: toJsLiteral(verb) },
+      (value) => value,
+    ),
     ".gitignore": "node_modules/\n",
     "README.md": render(read("app-README.md"), vars),
   };

@@ -154,43 +154,45 @@ function main() {
   // that safe. See lib/render.mjs for why escaping code spans would be wrong.
   assertMarkdownSafe({ ID: id, LABEL: label });
 
-  const files = opts.app ? appFiles({ id, label, glyph: opts.glyph, hint, read }) : {
-    // HTML context: escape every interpolated value. The one JS-string context
-    // (`const TARGET_CONTRACT = ...`) takes a JSON-encoded *_JS token instead —
-    // HTML-escaping there would emit a literal &quot; into executable code.
-    // RUNNABLE ON FIRST RUN. This used to emit `surface.html` plus a bare row
-    // and ask the developer to rename the file and hand-assemble a
-    // surfaces.json. Two manual steps between "scaffolded" and "works" is two
-    // places to get it wrong, on the first artifact a new developer ever sees.
-    // The row is still emitted, because README.md explains its shape and a
-    // reader should be able to see the thing being explained.
-    [`${id}.html`]: render(
-      read("surface.html"),
-      { ...vars, CONTRACT_VERSION_JS: toJsLiteral(CONTRACT_VERSION), ID_JS: toJsLiteral(id) },
-      (value, key) => (key.endsWith("_JS") ? value : escapeHtml(value)),
-    ),
-    "surfaces.json": JSON.stringify({ surfaces: [JSON.parse(rowJson)] }, null, 2) + "\n",
-    "studio.json":
-      JSON.stringify(
-        {
-          _note: "Boot with: OPENRIG_STUDIO_DIR=. node <sdk>/tools/studio.mjs",
-          port: 8890,
-          apps: [],
-          appsRoot: "./apps",
-        },
-        null,
-        2,
-      ) + "\n",
-    "surfaces.row.json": rowJson,
-    // `.runtime/` is composed at boot and MUST NOT be committed. It is rebuilt
-    // every start, and it carries live box state — the seat roster among it,
-    // which on a machine running rigs is every seat on that machine. A studio
-    // scaffolded without this ignore hands the developer a file full of real
-    // identities the first time they run `git add -A`. The composer's design
-    // has always called this directory gitignored; nothing was emitting it.
-    ".gitignore": ".runtime/\n",
-    "README.md": render(read("README.md"), { ...vars, ROW_INLINE: rowInline }),
-  };
+  const files = opts.app
+    ? appFiles({ id, label, glyph: opts.glyph, hint, read })
+    : {
+        // HTML context: escape every interpolated value. The one JS-string context
+        // (`const TARGET_CONTRACT = ...`) takes a JSON-encoded *_JS token instead —
+        // HTML-escaping there would emit a literal &quot; into executable code.
+        // RUNNABLE ON FIRST RUN. This used to emit `surface.html` plus a bare row
+        // and ask the developer to rename the file and hand-assemble a
+        // surfaces.json. Two manual steps between "scaffolded" and "works" is two
+        // places to get it wrong, on the first artifact a new developer ever sees.
+        // The row is still emitted, because README.md explains its shape and a
+        // reader should be able to see the thing being explained.
+        [`${id}.html`]: render(
+          read("surface.html"),
+          { ...vars, CONTRACT_VERSION_JS: toJsLiteral(CONTRACT_VERSION), ID_JS: toJsLiteral(id) },
+          (value, key) => (key.endsWith("_JS") ? value : escapeHtml(value)),
+        ),
+        "surfaces.json": JSON.stringify({ surfaces: [JSON.parse(rowJson)] }, null, 2) + "\n",
+        "studio.json":
+          JSON.stringify(
+            {
+              _note: "Boot with: OPENRIG_STUDIO_DIR=. node <sdk>/tools/studio.mjs",
+              port: 8890,
+              apps: [],
+              appsRoot: "./apps",
+            },
+            null,
+            2,
+          ) + "\n",
+        "surfaces.row.json": rowJson,
+        // `.runtime/` is composed at boot and MUST NOT be committed. It is rebuilt
+        // every start, and it carries live box state — the seat roster among it,
+        // which on a machine running rigs is every seat on that machine. A studio
+        // scaffolded without this ignore hands the developer a file full of real
+        // identities the first time they run `git add -A`. The composer's design
+        // has always called this directory gitignored; nothing was emitting it.
+        ".gitignore": ".runtime/\n",
+        "README.md": render(read("README.md"), { ...vars, ROW_INLINE: rowInline }),
+      };
 
   // ---- emit: stage, then one atomic rename --------------------------------
   let result;
