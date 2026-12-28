@@ -708,3 +708,59 @@ test("people: keys are normalised by the operator's rule, and a key like 'constr
   assert.equal(people.personOf({ email: "boss@example.test" }), "boss-1");
   assert.equal(people.personOf({ email: "constructor" }), null);
 });
+
+test("x-openrig-conversation passes through by name with one value (an app's chat reads its thread with it); every other client x-openrig-* is still dropped", async (t) => {
+  const iss = await startIssuer(t);
+  const { a } = admissionFor(t, iss, "sdk");
+  const p = iss.pass();
+  const req = {
+    method: "GET",
+    url: "/api/x",
+    rawHeaders: [
+      "x-openrig-signin",
+      p.token,
+      "X-OpenRig-Conversation",
+      "conv-1",
+      "x-openrig-identity",
+      "{}",
+      "x-openrig-agent",
+      "eve",
+      "accept",
+      "*/*",
+    ],
+    headers: {
+      "x-openrig-signin": p.token,
+      "x-openrig-conversation": "conv-1",
+      "x-openrig-identity": "{}",
+      "x-openrig-agent": "eve",
+      accept: "*/*",
+    },
+  };
+  await a.admission.http(req, {}, () => {});
+  assert.equal(req.headers["x-openrig-conversation"], "conv-1");
+  assert.ok(req.rawHeaders.includes("conv-1"));
+  assert.equal(req.headers["x-openrig-agent"], undefined);
+  assert.equal(req.headers["x-openrig-signin"], undefined);
+  assert.equal(
+    identityFrom(req.headers[IDENTITY_HEADER]).sub,
+    p.sub,
+    "the identity is the verified one, not the client's",
+  );
+  // Two values: neither passes.
+  const two = {
+    method: "GET",
+    url: "/api/x",
+    rawHeaders: [
+      "x-openrig-signin",
+      p.token,
+      "x-openrig-conversation",
+      "a",
+      "x-openrig-conversation",
+      "b",
+    ],
+    headers: { "x-openrig-signin": p.token, "x-openrig-conversation": "a, b" },
+  };
+  await a.admission.http(two, {}, () => {});
+  assert.equal(two.headers["x-openrig-conversation"], undefined);
+  assert.ok(!two.rawHeaders.map((h) => String(h).toLowerCase()).includes("x-openrig-conversation"));
+});
