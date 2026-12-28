@@ -4,7 +4,9 @@
 
 **The viewer socket** (contract/server-hooks.md, "A host that verifies its own viewers"). A loopback-only Studio can take a viewer its
 host verified, over an owner-only socket (`viewerSocket` / `STUDIO_VIEWER_SOCKET`), and hand it to apps as `x-openrig-identity`.
-`lib/owner-socket.mjs` is the socket helper.
+`lib/owner-socket.mjs` is the socket helper. Its `listenOwnerSocket(path, handler, { upgrade, createServer })` also serves a hook's
+own owner-only listener: `upgrade` takes WebSocket upgrades (refused without it; CONNECT always), and `createServer` supplies the
+server around the handler.
 
 **A change on the loopback port:** it now drops any `x-openrig-identity` or `x-openrig-viewer` a client sends, so apps behind a
 loopback-only Studio no longer see one a local tool made up. With a viewer socket configured, the configured person header is dropped

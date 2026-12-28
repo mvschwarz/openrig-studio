@@ -1313,3 +1313,56 @@ test("the folders above the owner socket are checked as they really are: a linke
     "reached through a link, its real parent is open",
   );
 });
+
+test("the owner socket: an upgrade goes to the caller's upgrade handler when one is given (refused without one; CONNECT always refused), and the server can come from the caller's factory", async (t) => {
+  const { sock } = ownerDir(t);
+  const made = [],
+    upgrades = [];
+  const l = await listenOwnerSocket(sock, (q, s) => s.end(`hi ${q.headers["x-made"] ?? ""}`), {
+    upgrade: (q, socket) => {
+      upgrades.push(q.url);
+      socket.end(
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n",
+      );
+    },
+    createServer: (listener) => {
+      const srv = http.createServer((q, s) => {
+        q.headers["x-made"] = "by-factory";
+        listener(q, s);
+      });
+      made.push(srv);
+      return srv;
+    },
+  });
+  t.after(() => l.close());
+  assert.equal(made.length, 1, "the factory made the server");
+  const r = await overSocket(sock, "GET", "/x");
+  assert.deepEqual(r, { status: 200, body: "hi by-factory" });
+  assert.equal(
+    (await overSocket(sock, "GET", "/terminal/ws", {}, { upgradeTo: "websocket" })).status,
+    101,
+  );
+  assert.deepEqual(upgrades, ["/terminal/ws"]);
+  assert.equal(
+    (await overSocket(sock, "CONNECT", "example.test:443")).status,
+    400,
+    "CONNECT stays refused",
+  );
+  // A factory's server with an upgrade listener of its own would answer beside this helper's: refused.
+  const { sock: s3 } = ownerDir(t);
+  await assert.rejects(
+    () =>
+      listenOwnerSocket(s3, () => {}, {
+        createServer: (fn) => http.createServer(fn).on("upgrade", () => {}),
+      }),
+    /must not listen or handle upgrade/,
+  );
+  // No upgrade handler: refused, as before.
+  const { sock: s2 } = ownerDir(t);
+  const plain = await listenOwnerSocket(s2, (_q, s) => s.end("p"));
+  t.after(() => plain.close());
+  assert.equal(
+    (await overSocket(s2, "GET", "/terminal/ws", {}, { upgradeTo: "websocket" })).status,
+    400,
+  );
+});
