@@ -620,6 +620,7 @@ test("a person header that would overwrite or delete what the admission relies o
     "content-length",
     "x-openrig-signin",
     "X-OpenRig-Identity",
+    "x-openrig-conversation",
     "a b",
     "",
   ])

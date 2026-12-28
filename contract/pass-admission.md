@@ -37,7 +37,7 @@ Each process keeps its own `persistFile` (and its own kept-keys file, if it keep
 | `origins` | The `https` origins this Studio is opened at. A request whose `Origin` isn't one of them is refused (`403`, `closed`). |
 | `admits(v)` | **Required.** The operator's rule for a verified pass: `true`, or `"access"` / `"workspace"` to refuse. `access` and `workspace` are labels, never permission inputs (`signed-pass.md`), so the operator says which passes it admits: `admitAnyVerified`, `admitOnly({ access, workspace })`, or its own. `admitOnly` fails closed: a malformed or empty rule throws when it's built. A rule that throws is a door error (`unavailable`). |
 | `people` | `createPeople(...)` (below), or none: then no principal names a person. |
-| `personHeader` | The SDK's configured person header (`--identity-header`), when it has one. It must be a header name of its own: not one the rewrite keeps, not the pass and not `x-openrig-identity` (checked when the admission is built). |
+| `personHeader` | The SDK's configured person header (`--identity-header`), when it has one. It must be a header name of its own: not one the rewrite keeps (`x-openrig-conversation` included), not the pass and not `x-openrig-identity` (checked when the admission is built). |
 | `dropCookie(name)` | The operator's own sign-in cookies: never passed to apps. |
 | `words`, `unavailableWords`, `name` | The refusal words (each key replaces a neutral default that names no service, with the default's type, checked when built) and this Studio's name in them. |
 | `onAct(req, socket?)` | Called in the UI host on a person's own act that was admitted: a write, a page navigation, a socket. A callback that throws is logged and never fails the request. |
@@ -72,8 +72,9 @@ reason word. Never the token, its claims or the e-mail.
 
 - **UI host:** any `x-openrig-identity` or person header a client sent is dropped. The pass stays, for the hop to the SDK.
 - **SDK:** the admitted request's headers are rewritten in place (`rawHeaders`, `headers`, `headersDistinct`) to an allowlist of
-  ordinary HTTP and WebSocket headers. Every other header goes, the pass and any client `x-openrig-*` header included, and so do the
-  operator's own cookies. Then, from the same verified pass in the same step:
+  ordinary HTTP and WebSocket headers. Every other header goes, the pass and every client `x-openrig-*` header included except
+  `x-openrig-conversation` (the conversation an app's chat reads or writes, kept only with exactly one value), and so do the operator's
+  own cookies. Then, from the same verified pass in the same step:
   - `x-openrig-identity`: the JSON `{ sub, email, access, owner, workspace }`, with every character outside printable ASCII written as
     `\uXXXX` (Node refuses header characters above 0xFF; `JSON.parse` reads it unchanged). `owner` is `access === "owner"`. These are
     labels for attribution. A provider trusts the header only together with the SDK's per-boot child key; its presence alone is never
