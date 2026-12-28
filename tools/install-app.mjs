@@ -973,7 +973,7 @@ if (ENABLE) {
     // Registered, never "enabled": say what happened and the one command that finishes it.
     console.error(
       (enabled.stderr || "The settings could not be saved.").trim() +
-        `\nRegistered but not turned on: ${m.id}'s files are in place, but studio.json's apps couldn't be saved, so Studio won't list it.` +
+        `\nRegistered, but not confirmed as turned on: ${m.id}'s files are in place, and studio.json's apps couldn't be saved.` +
         `\nResolve the settings error above, then finish with:\n  ${againCommand()}${has("--force") ? "" : " --force"}`,
     );
     recordRegistration(false);

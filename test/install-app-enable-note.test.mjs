@@ -149,11 +149,12 @@ test("an enable that fails: registered but not turned on, with the command that 
   assert.match(r.stderr, /apps is not a list; no field was changed\./);
   assert.match(
     r.stderr,
-    /Registered but not turned on: probe's files are in place, but studio\.json's apps couldn't be saved, so Studio won't list it\./,
+    /Registered, but not confirmed as turned on: probe's files are in place, and studio\.json's apps couldn't be saved\./,
   );
   assert.match(
     r.stderr,
-    /Resolve the settings error above, then finish with:\n  OPENRIG_STUDIO_DIR=\S+ node \S+install-app\.mjs \S+ --provider \S+ --force$/m,
+    // A quoted word is one word too (a temporary folder with a space).
+    /Resolve the settings error above, then finish with:\n  OPENRIG_STUDIO_DIR=(?:'[^']*'|\S+) node (?:'[^']*'|\S+)install-app\.mjs (?:'[^']*'|\S+) --provider (?:'[^']*'|\S+) --force$/m,
   );
   assert.ok(
     fs.existsSync(path.join(x.studio, "apps", "apps", "probe", "app.json")),

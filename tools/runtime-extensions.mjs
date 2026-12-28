@@ -127,6 +127,11 @@ function argsFor(args, pkg, ports, roots, stateDir) {
   }
   return result;
 }
+/** Whether a wanted provider is (re)started on this swap: its content changed, it isn't running under this controller yet, or its
+ *  process or a companion gave up (an app-local give-up is recovered by the next install, even with unchanged content). */
+export const providerNeedsStart = (oldHash, wantedHash, item, stopped = () => false) =>
+  oldHash !== wantedHash || !item || item.labels.some((label) => stopped(label));
+
 const labelsFor = (pkg, spec) => [
   pkg,
   ...(spec.run?.companions || []).map((c) => `${pkg}:${c.label || c.entry}`),
@@ -200,6 +205,8 @@ export function refreshExtensions({
   verbs,
   start,
   retire,
+  // stopped(label): whether that supervised child gave up (supervise.mjs health's gave_up); such a provider is started again.
+  stopped = () => false,
   writeManifest,
   seed,
   log = console.error,
@@ -346,7 +353,7 @@ export function refreshExtensions({
         }
         if (!old.has(name) && ports.has(pkg) && !managed.has(pkg))
           throw new Error(`Extension replaces a running base provider: ${pkg}`);
-        if (old.get(name) !== wanted.get(name) || !managed.has(pkg)) {
+        if (providerNeedsStart(old.get(name), wanted.get(name), managed.get(pkg), stopped)) {
           nextPorts.set(pkg, await freePort());
           changes.set(pkg, spec);
         }

@@ -1110,6 +1110,7 @@ const extensionRefresh = refreshExtensions({
   verbs,
   start: spawnChild,
   retire: (label) => supervisor.remove(label),
+  stopped: (label) => supervisor.health().some((h) => h.label === label && Boolean(h.gave_up)),
   seed: seedDeclaredRoots,
   writeManifest,
 });
