@@ -928,7 +928,20 @@ test("hardening: an async onAct that rejects is contained; a header-rewrite fail
 });
 
 test("hardening: the child-key header can't be the person header; a pass that expires during the session check is refused", async () => {
-  assert.throws(() => checkPersonHeader("x-openrig-studio-key"));
+  assert.throws(
+    () => checkPersonHeader("x-openrig-studio-key"),
+    /child key header.*configure a separate person header/,
+  );
+  assert.throws(
+    () => checkPersonHeader(" X-OpenRig-Studio-Key "),
+    /x-openrig-studio-key/,
+    "normalised before the check",
+  );
+  assert.equal(
+    checkPersonHeader("x-openrig-person"),
+    "x-openrig-person",
+    "ordinary configured names stay supported",
+  );
   let t = 1_000_000_000_000;
   const decide = createVerdict({
     verify: async () => ({ ok: true, sub: "s", session: "e", exp: t / 1000 + 1 }),
