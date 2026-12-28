@@ -65,6 +65,7 @@ import {
   upgradeDesktop,
 } from "./desktop.mjs";
 import { KEY_ENV, KEY_HEADER } from "./child-key.mjs";
+import { proxyTo } from "./proxy.mjs";
 import { createSeatSocket, isChatPath, proxyChatPage, upgradeChat } from "./seat-terminal.mjs";
 import { createSupervisor, listening } from "./supervise.mjs";
 import { allocatePorts } from "./ports.mjs";
@@ -991,32 +992,15 @@ spawnChild(
     "--mode",
     MODE,
     ...(fixturesDir ? ["--fixtures", fixturesDir] : []),
+    // Only a provider's generated state is marked while someone is looking (it refreshes only then).
+    ...(stateClaimed ? ["--mark-watched"] : []),
   ],
   {},
   { kind: "runtime", port: sdkPort },
 );
 
 // ---- one origin ------------------------------------------------------------
-const proxy = (p) => (req, res) => {
-  const up = http.request(
-    {
-      host: "127.0.0.1",
-      port: p,
-      path: req.url,
-      method: req.method,
-      headers: { ...req.headers, ...childHeaders() },
-    },
-    (r) => {
-      res.writeHead(r.statusCode || 502, r.headers);
-      r.pipe(res);
-    },
-  );
-  up.on("error", () => {
-    res.writeHead(502, { "content-type": "application/json" });
-    res.end('{"ok":false,"error":"provider unavailable"}');
-  });
-  req.pipe(up);
-};
+const proxy = proxyTo(childHeaders);
 // The terminal frontend, with the clipboard shim spliced in.
 //
 // ttyd ships no OSC-52 handling, so a copy inside a terminal never reaches the

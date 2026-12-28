@@ -33,6 +33,10 @@ const arg = (name, dflt) => {
 const PORT = Number(arg("--port", 8890));
 const FIXTURES = path.resolve(arg("--fixtures", path.join(ROOT, "fixtures")));
 const MODE = arg("--mode", "demo");
+// Set by the front server only when a provider generates this state (its {{state}} folder, under the studio's .runtime): then the
+// runtime keeps <fixtures>/.watched fresh while anyone is looking, for that provider. Never in demo or a standalone run, whose fixtures
+// can sit inside an installed release.
+const MARK_WATCHED = process.argv.includes("--mark-watched");
 const FILES_ROOT = path.join(FIXTURES, "files-root");
 const MANIFEST_PATH = path.join(HERE, "surfaces.json");
 
@@ -706,6 +710,25 @@ function manifestReport() {
 // The envelope is runtime-designed and declared field-by-field in
 // contract/runtime-api.md. generatedAt is stamped fresh on every read so a
 // consumer can tell a live response from a cached one.
+// Whether anyone is looking, for a provider that generates this state: the marker's time is fresh while a page holds the change
+// stream or something reads factory/state. The watcher skips its name, or every mark would signal every page.
+const WATCHED = ".watched";
+function markWatched(at) {
+  if (!MARK_WATCHED) return;
+  const f = path.join(FIXTURES, WATCHED);
+  try {
+    fs.writeFileSync(f, "");
+    if (at) fs.utimesSync(f, at, at);
+  } catch (e) {
+    // A mark left old would stop the refresh with a page open. Without one the provider refreshes as before, so it goes.
+    if (e.code !== "ENOENT") console.error(`studio: cannot mark ${f}: ${e.message}`);
+    try {
+      fs.rmSync(f, { force: true });
+    } catch (stuck) {
+      console.error(`studio: the old mark stays, so the refresh may stop: ${stuck.message}`);
+    }
+  }
+}
 function factoryState() {
   const f = path.join(FIXTURES, "factory-state.json");
   let d;
@@ -855,6 +878,7 @@ function watchForChanges() {
   for (const target of targets) {
     try {
       const w = fs.watch(target.dir, { recursive: target.recursive }, (_ev, name) => {
+        if (name === WATCHED) return;
         target.onEvent(name);
         sseBroadcast();
       });
@@ -1649,7 +1673,13 @@ const API_ROUTES = [
       });
     },
   },
-  { verb: "/api/factory/state", handler: (ctx, res) => sendJson(res, 200, factoryState()) },
+  {
+    verb: "/api/factory/state",
+    handler: (ctx, res) => {
+      markWatched();
+      sendJson(res, 200, factoryState());
+    },
+  },
   {
     verb: "/api/events",
     handler: (ctx, res) => {
@@ -1660,6 +1690,7 @@ const API_ROUTES = [
       });
       res.write(`: connected\n\n`);
       sseClients.add(res);
+      markWatched();
       ctx.onClose(() => sseClients.delete(res));
       return;
     },
@@ -1959,6 +1990,10 @@ const handleRequest = async (req, res) => {
 // next to the function it calls.
 watchForChanges();
 loadManifest();
+markWatched(new Date(0)); // at start nobody is looking
+setInterval(() => {
+  if (sseClients.size) markWatched();
+}, 10000).unref();
 setInterval(integrityCheck, 1000).unref?.();
 setInterval(() => {
   for (const res of sseClients) {
