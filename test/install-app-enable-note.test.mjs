@@ -13,10 +13,10 @@ import { fileURLToPath } from "node:url";
 const TOOL = fileURLToPath(new URL("../tools/install-app.mjs", import.meta.url));
 const SKILL = fileURLToPath(new URL("../skills/building-studio-apps/SKILL.md", import.meta.url));
 
-function tree(t, apps = []) {
+function tree(t, apps = [], studioName = "studio") {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "install-app-enable-"));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const studio = path.join(root, "studio"),
+  const studio = path.join(root, studioName),
     app = path.join(root, "src/apps/probe"),
     prov = path.join(root, "src/providers/probe-provider");
   fs.mkdirSync(studio, { recursive: true });
@@ -114,12 +114,30 @@ test("the printed command is needed as printed: a re-run without --force stops a
   assert.notEqual(r.status, 0, r.stdout + r.stderr);
 });
 
-test("--no-enable with --enable is refused before anything is installed", (t) => {
+test("--no-enable with --enable: the opt-out wins, so the app is staged, not refused", (t) => {
   const x = tree(t);
   const r = run(x, "--enable", "--no-enable");
-  assert.equal(r.status, 2);
-  assert.match(r.stderr, /--no-enable and --enable say opposite things/);
-  assert.ok(!fs.existsSync(path.join(x.studio, "apps", "apps", "probe")), "nothing copied");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.deepEqual(
+    JSON.parse(fs.readFileSync(path.join(x.studio, "studio.json"), "utf8")).apps,
+    [],
+  );
+  assert.match(r.stdout, /Not enabled: probe isn't in studio\.json's apps/);
+});
+
+test("the printed command works as printed for a Studio folder with a space in its path", (t) => {
+  const x = tree(t, [], "my studio");
+  assert.equal(run(x, "--no-enable").status, 0);
+  const r = run(x, "--no-enable", "--force");
+  const line = r.stdout.split("\n").find((l) => l.startsWith("  OPENRIG_STUDIO_DIR="));
+  assert.ok(line, r.stdout);
+  // The assignment's value is quoted on its own, so the shell still reads it as an assignment, not a command name.
+  const again = spawnSync("/bin/sh", ["-c", line.trim()], { encoding: "utf8", timeout: 60000 });
+  assert.equal(again.status, 0, again.stdout + again.stderr);
+  assert.match(again.stdout, /enabled\s+-> studio\.json/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(x.studio, "studio.json"), "utf8")).apps, [
+    "probe",
+  ]);
 });
 
 test("an enable that fails: registered but not turned on, with the command that finishes it; never 'enabled'", (t) => {

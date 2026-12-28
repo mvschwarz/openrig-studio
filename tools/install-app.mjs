@@ -55,7 +55,7 @@ const USAGE = `usage: OPENRIG_STUDIO_DIR=<studio> node install-app.mjs <source-d
 
   The app is turned on: added to studio.json's apps, so Studio lists it.
   --no-enable              register it without turning it on (its files in place and linked, not listed), to stage it.
-                           --register-only says the same.
+                           --register-only says the same. Either wins over --enable.
   --provider <dir>         the app's own provider folder, installed with it.
   --force                  replace an app that's already installed.
   --allow-outside-imports  install a provider that imports files from outside its own folder.
@@ -84,23 +84,23 @@ const valueOf = (f) => {
   return i >= 0 ? argv[i + 1] : undefined;
 };
 const positional = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--provider");
-// On unless staged, as `rig ui install-app` does. --enable is still accepted, and means the default.
+// On unless staged, as `rig ui install-app` does. --enable is still accepted, and means the default; given with --no-enable (or
+// --register-only), the opt-out wins.
 const optOut = ["--no-enable", "--register-only"].find((f) => has(f)) ?? "";
-if (optOut && has("--enable")) {
-  console.error(`${optOut} and --enable say opposite things. Use one.\n\n${USAGE}`);
-  process.exit(2);
-}
 const ENABLE = !optOut;
-// The same command without the opt-out: what finishes turning it on.
+// One shell word, quoted only when it needs it.
+const shellWord = (a) => (/[^\w@%+=:,./-]/.test(a) ? `'${a.replace(/'/g, "'\\''")}'` : a);
+// The same command without the opt-out: what finishes turning it on. The Studio folder is quoted as the assignment's value, never the whole
+// assignment: a quoted "NAME=value" is a command name to the shell, so a folder with a space would stop it.
 const againCommand = () =>
   [
-    `OPENRIG_STUDIO_DIR=${STUDIO}`,
-    "node",
-    process.argv[1],
-    ...argv.filter((a) => a !== "--no-enable" && a !== "--register-only"),
-  ]
-    .map((a) => (/[^\w@%+=:,./-]/.test(a) ? `'${a.replace(/'/g, "'\\''")}'` : a))
-    .join(" ");
+    `OPENRIG_STUDIO_DIR=${shellWord(STUDIO)}`,
+    ...[
+      "node",
+      process.argv[1],
+      ...argv.filter((a) => a !== "--no-enable" && a !== "--register-only"),
+    ].map(shellWord),
+  ].join(" ");
 
 const config = fs.existsSync(CONFIG_PATH)
   ? JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"))
