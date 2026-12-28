@@ -1,5 +1,15 @@
 # Changes
 
+## Unreleased
+
+**The viewer socket** (contract/server-hooks.md, "A host that verifies its own viewers"). A loopback-only Studio can take a viewer its
+host verified, over an owner-only socket (`viewerSocket` / `STUDIO_VIEWER_SOCKET`), and hand it to apps as `x-openrig-identity`.
+`lib/owner-socket.mjs` is the socket helper.
+
+**A change on the loopback port:** it now drops any `x-openrig-identity` or `x-openrig-viewer` a client sends, so apps behind a
+loopback-only Studio no longer see one a local tool made up. With a viewer socket configured, the configured person header is dropped
+there too; without one, it's passed as before. Behind server hooks nothing changes.
+
 ## 0.9.0-pre.5
 
 The default loopback gate closes when its supervisor reports Tailscale Funnel exposure without sign-in.

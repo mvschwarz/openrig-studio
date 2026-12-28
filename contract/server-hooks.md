@@ -59,6 +59,34 @@ users apart, the same as one shared workspace. Run it on a computer whose accoun
 What the gate keeps out is everything off this computer and the web pages the owner visits. The child key (below) does not
 separate local accounts either; it keeps pages and stray tools from going around the gate.
 
+## A host that verifies its own viewers: the viewer socket
+
+A host in front of a loopback-only Studio that verifies who each of its viewers is (a tailnet login read on its own socket, say) can
+hand that viewer to the Studio's apps, as `x-openrig-identity`, over an owner-only socket. Only with the loopback gate: behind server
+hooks the socket is off (hooks own identity) and the boot log says so.
+
+- **The setting:** studio.json `viewerSocket`, else `STUDIO_VIEWER_SOCKET`: an absolute path of at most 100 bytes. A setting that's
+  wrong, or a socket that can't be made, turns it off in one boot line; the Studio still starts.
+- **The socket:** its folder is the Studio user's own, mode `0700`, not a link, with no folder above it writable by another user
+  (unless sticky) or owned by one (except root). The socket is `0600` and is put back if anything widens it (`lib/owner-socket.mjs`).
+  That is the gate: **every process of this user** can connect, and nothing else can. It narrows "every account on this computer"
+  (above) to one user; it doesn't tell that user's processes apart.
+- **What it takes:** HTTP only. A WebSocket upgrade or a CONNECT gets `400`. Each request carries exactly one
+  `x-openrig-viewer`: JSON of exactly `{ "email": "<one address>", "owner": <true or false> }`. Anything else is `403`.
+- **Its checks:** no `Host` check (the socket is the gate, and a host's socket request names no port). The Funnel refusal stays
+  (`STUDIO_FUNNEL_EXPOSED`, any `Tailscale-Funnel-Request`). A change (any method but `GET`, `HEAD` and `OPTIONS`) needs an `Origin`
+  listed in `STUDIO_ALLOWED_ORIGINS`, or no `Origin` and a `Sec-Fetch-Site` that doesn't say another site sent it: never "this
+  Studio's own address", which would be built from the socket's `Host`.
+- **What apps read:** the request's headers are rewritten as pass-admission's `admitHeaders` does (`lib/pass-admission/headers.mjs`):
+  the ordinary headers and `x-openrig-conversation` kept, every other `x-openrig-*` dropped (the viewer header with it), and
+  `x-openrig-identity` written as `{ sub: null, email, access: "owner" | "member", owner, workspace: null }`. `access` and `owner` are
+  labels for attribution, never permissions. A provider trusts the header only with the per-boot child key (below).
+- **The loopback port:** every request and upgrade it admits loses any `x-openrig-identity` and `x-openrig-viewer` a client sent,
+  whether or not a viewer socket is configured, so the viewer socket is the only place a loopback-only Studio writes one. With a
+  viewer socket configured, the configured person header (`OPENRIG_STUDIO_IDENTITY_HEADER`) is dropped on the loopback port too;
+  without one, an upstream proxy that sets it works as before.
+- **The host's side:** a host that can't reach the socket answers its viewer plainly; it never falls back to the loopback port.
+
 ## Installing hooks
 
 Name an ES module in `studio.json`:

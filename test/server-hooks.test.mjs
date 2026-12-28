@@ -20,7 +20,13 @@ import {
   healthDetailAllowed,
   loadServerHooks,
   notifyHealth,
+  viewerOf,
+  viewerSocketFrom,
+  viewerAdmission,
+  stripClientIdentity,
+  VIEWER_HEADER,
 } from "../tools/server-hooks.mjs";
+import { prepareOwnerSocket } from "../lib/owner-socket.mjs";
 
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 const delay = (n) => new Promise((r) => setTimeout(r, n));
@@ -872,4 +878,342 @@ test("a hook whose admission throws or rejects answers 503; one that admits no p
   // Positive control: the same hook admits a real principal, and the Studio is still up after all of the above.
   assert.equal((await get(s.port, "/api/echo")).status, 200);
   assert.equal((await get(s.port, "/healthz")).status, 200);
+});
+
+// ---- A host that verifies its own viewers: the viewer socket ----
+const viewerReq = (values, extra = {}) => ({
+  method: "GET",
+  headers: { [VIEWER_HEADER]: values[0], ...extra },
+  headersDistinct: {
+    [VIEWER_HEADER]: values,
+    ...Object.fromEntries(Object.entries(extra).map(([k, v]) => [k, [v]])),
+  },
+  rawHeaders: [...values.flatMap((v) => [VIEWER_HEADER, v]), ...Object.entries(extra).flat()],
+});
+
+test("the viewer: exactly one x-openrig-viewer, JSON of exactly { email, owner }, owner a real boolean, one address", () => {
+  const ok = JSON.stringify({ email: "ada@example.test", owner: true });
+  assert.deepEqual(viewerOf(viewerReq([ok])), { email: "ada@example.test", owner: true });
+  assert.deepEqual(
+    viewerOf(viewerReq([JSON.stringify({ owner: false, email: "bo@example.test" })])),
+    { email: "bo@example.test", owner: false },
+  );
+  for (const bad of [
+    [ok, ok], // a repeat
+    [JSON.stringify({ email: "ada@example.test", owner: "true" })], // not a real boolean
+    [JSON.stringify({ email: "ada@example.test", owner: true, access: "owner" })], // another key
+    [JSON.stringify({ email: "ada@example.test" })],
+    [JSON.stringify({ email: "not an address", owner: true })],
+    [JSON.stringify({ email: "a@b@c", owner: true })],
+    [JSON.stringify({ email: "ada@example.test\nx", owner: true })],
+    ["{not json"],
+    [JSON.stringify([{ email: "ada@example.test", owner: true }])],
+  ])
+    assert.equal(viewerOf(viewerReq(bad)), null, JSON.stringify(bad));
+  assert.equal(viewerOf({ headers: {}, headersDistinct: {} }), null, "none");
+});
+
+test("the viewer socket's setting: studio.json viewerSocket, else STUDIO_VIEWER_SOCKET; absolute and short, else off with why", () => {
+  assert.equal(viewerSocketFrom({ config: {}, env: {} }), null);
+  assert.deepEqual(
+    viewerSocketFrom({
+      config: { viewerSocket: "/run/v/viewer.sock" },
+      env: { STUDIO_VIEWER_SOCKET: "/x" },
+    }),
+    { path: "/run/v/viewer.sock" },
+  );
+  assert.deepEqual(viewerSocketFrom({ config: {}, env: { STUDIO_VIEWER_SOCKET: "/x/v.sock" } }), {
+    path: "/x/v.sock",
+  });
+  assert.match(
+    viewerSocketFrom({ config: { viewerSocket: "rel/v.sock" }, env: {} }).off,
+    /absolute/,
+  );
+  assert.match(
+    viewerSocketFrom({ config: { viewerSocket: "/" + "a".repeat(120) }, env: {} }).off,
+    /longer than 100 bytes/,
+  );
+});
+
+test("the loopback port strips every client copy of an identity this Studio writes; the person header only with a viewer socket", () => {
+  const forged = () => ({
+    headers: {
+      host: "127.0.0.1:8890",
+      "x-openrig-identity": "{}",
+      "x-openrig-viewer": "{}",
+      "x-openrig-person": "ada",
+      "x-openrig-conversation": "c1",
+    },
+    headersDistinct: {
+      "x-openrig-identity": ["{}"],
+      "x-openrig-viewer": ["{}"],
+      "x-openrig-person": ["ada"],
+      "x-openrig-conversation": ["c1"],
+    },
+    rawHeaders: [
+      "Host",
+      "127.0.0.1:8890",
+      "X-OpenRig-Identity",
+      "{}",
+      "x-openrig-viewer",
+      "{}",
+      "x-openrig-person",
+      "ada",
+      "x-openrig-conversation",
+      "c1",
+    ],
+  });
+  const a = stripClientIdentity(forged());
+  assert.equal(a.headers["x-openrig-identity"], undefined);
+  assert.equal(a.headers["x-openrig-viewer"], undefined);
+  assert.equal(
+    a.headers["x-openrig-person"],
+    "ada",
+    "no viewer socket: an upstream proxy's person header keeps working",
+  );
+  assert.equal(a.headers["x-openrig-conversation"], "c1", "the conversation key is no identity");
+  assert.ok(!a.rawHeaders.some((h) => /^x-openrig-(identity|viewer)$/i.test(h)));
+  const b = stripClientIdentity(forged(), "x-openrig-person");
+  assert.equal(
+    b.headers["x-openrig-person"],
+    undefined,
+    "with a viewer socket, the person header is the Studio's to write",
+  );
+  // Through the gate itself, for a request and an upgrade.
+  const gate = loopbackAdmission({ ports: () => [8890] });
+  const r = forged();
+  let p = null;
+  gate.http(r, null, (x) => (p = x));
+  assert.ok(p);
+  assert.equal(r.headers["x-openrig-identity"], undefined);
+  const u = forged();
+  let q = null;
+  gate.upgrade(u, null, null, (x) => (q = x));
+  assert.ok(q);
+  assert.equal(u.headers["x-openrig-viewer"], undefined);
+});
+
+test("the viewer socket's admission: no Host check; the Funnel refusal; a change needs an allowed Origin or none; one viewer, written as x-openrig-identity", () => {
+  const door = viewerAdmission({ allowedOrigins: new Set(["https://ui.example.test"]), env: {} });
+  const run = (req) => {
+    let p = null,
+      code = null;
+    door.http(req, { writeHead: (c) => (code = c), end() {} }, (x) => (p = x));
+    return { p, code, req };
+  };
+  const viewer = JSON.stringify({ email: "ada@example.test", owner: false });
+  const got = run(
+    viewerReq([viewer], {
+      host: "localhost",
+      "x-openrig-conversation": "c1",
+      "x-openrig-identity": '{"forged":1}',
+    }),
+  );
+  assert.deepEqual(got.p, { workspace: "full", access: "member", email: "ada@example.test" });
+  assert.deepEqual(JSON.parse(got.req.headers["x-openrig-identity"]), {
+    sub: null,
+    email: "ada@example.test",
+    access: "member",
+    owner: false,
+    workspace: null,
+  });
+  assert.equal(got.req.headers[VIEWER_HEADER], undefined, "the hop's header never reaches an app");
+  assert.equal(
+    got.req.headers["x-openrig-conversation"],
+    "c1",
+    "an app's chat reads its thread (pass-admission's pass-through)",
+  );
+  assert.equal(
+    got.req.rawHeaders.filter((h) => /^x-openrig-identity$/i.test(h)).length,
+    1,
+    "the client's copy is gone; only the one written",
+  );
+  assert.equal(run(viewerReq([viewer, viewer])).code, 403, "a repeat");
+  assert.equal(
+    run({ method: "GET", headers: {}, headersDistinct: {}, rawHeaders: [] }).code,
+    403,
+    "no viewer",
+  );
+  const post = (extra) => ({ ...viewerReq([viewer], extra), method: "POST" });
+  assert.equal(run(post({ origin: "https://ui.example.test" })).code, null, "an allowed origin");
+  assert.equal(
+    run(post({ origin: "http://localhost" })).code,
+    403,
+    "never 'this Studio's own address' from the socket's Host",
+  );
+  assert.equal(run(post({ origin: "null" })).code, 403);
+  assert.equal(run(post({ "sec-fetch-site": "cross-site" })).code, 403);
+  assert.equal(run(post({})).code, null, "a local tool: no Origin, no Sec-Fetch-Site");
+  assert.equal(run(viewerReq([viewer], { "tailscale-funnel-request": "" })).code, 403);
+  assert.equal(
+    viewerAdmission({ env: { STUDIO_FUNNEL_EXPOSED: "yes" } }).http(
+      viewerReq([viewer]),
+      { writeHead() {}, end() {} },
+      () => assert.fail("admitted"),
+    ),
+    undefined,
+  );
+});
+
+test("the owner socket's folder: this user's own, 0700, no folder above writable by another; a stale entry only if it's this user's socket", () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "osock-"));
+  try {
+    const dir = path.join(root, "v");
+    fs.mkdirSync(dir, { mode: 0o700 });
+    assert.equal(prepareOwnerSocket(path.join(dir, "viewer.sock")), path.join(dir, "viewer.sock"));
+    fs.chmodSync(dir, 0o750);
+    assert.throws(() => prepareOwnerSocket(path.join(dir, "viewer.sock")), /mode 0700/);
+    fs.chmodSync(dir, 0o700);
+    fs.writeFileSync(path.join(dir, "viewer.sock"), "x");
+    assert.throws(
+      () => prepareOwnerSocket(path.join(dir, "viewer.sock")),
+      /isn't this user's socket/,
+    );
+    fs.rmSync(path.join(dir, "viewer.sock"));
+    const open = path.join(root, "open");
+    fs.mkdirSync(open);
+    fs.chmodSync(open, 0o777);
+    const under = path.join(open, "v");
+    fs.mkdirSync(under, { mode: 0o700 });
+    assert.throws(
+      () => prepareOwnerSocket(path.join(under, "viewer.sock")),
+      /writable by another user/,
+    );
+    assert.throws(() => prepareOwnerSocket("rel/v.sock"), /absolute/);
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true });
+  }
+});
+
+// Over a Unix socket: { status, body } or "closed".
+function overSocket(socketPath, method, p, headers = {}, { upgradeTo = null } = {}) {
+  return new Promise((resolve) => {
+    const r = http.request(
+      {
+        socketPath,
+        method,
+        path: p,
+        headers: {
+          host: "localhost",
+          ...headers,
+          ...(upgradeTo
+            ? {
+                connection: "Upgrade",
+                upgrade: upgradeTo,
+                "sec-websocket-version": "13",
+                "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+              }
+            : {}),
+        },
+      },
+      (res) => {
+        let body = "";
+        res.setEncoding("utf8");
+        res.on("data", (d) => (body += d));
+        res.on("end", () => resolve({ status: res.statusCode, body }));
+      },
+    );
+    r.on("upgrade", (res, s) => {
+      s.destroy();
+      resolve({ status: res.statusCode, body: "" });
+    });
+    r.on("connect", (res, s) => {
+      s.destroy();
+      resolve({ status: res.statusCode, body: "" });
+    }); // a CONNECT's answer comes here
+    r.on("error", () => resolve("closed"));
+    r.setTimeout(10000, () => {
+      r.destroy();
+      resolve("timed out");
+    });
+    r.end();
+  });
+}
+
+test("a real Studio with a viewer socket: the viewer reaches a provider as x-openrig-identity behind the child key; the loopback port's copy never does", async (t) => {
+  const f = fixture(t);
+  const vdir = path.join(path.dirname(f.studio), "v");
+  fs.mkdirSync(vdir, { mode: 0o700 });
+  const sock = path.join(vdir, "viewer.sock");
+  const s = await f.start(
+    {},
+    { STUDIO_VIEWER_SOCKET: sock, OPENRIG_STUDIO_IDENTITY_HEADER: "x-openrig-person" },
+  );
+  await s.ready();
+  for (let i = 0; i < 100 && !fs.existsSync(sock); i++) await delay(20);
+  assert.match(s.log(), /viewer socket: .*viewer\.sock \(this user's processes only; HTTP\)/);
+  assert.equal(fs.statSync(sock).mode & 0o777, 0o600);
+  const viewer = JSON.stringify({ email: "ada@example.test", owner: true });
+  const r = await overSocket(sock, "GET", "/api/echo", {
+    [VIEWER_HEADER]: viewer,
+    "x-openrig-conversation": "c1",
+    "x-openrig-identity": "forged",
+    "x-openrig-person": "mallory",
+  });
+  assert.equal(r.status, 200, r.body);
+  const echo = JSON.parse(r.body);
+  assert.deepEqual(JSON.parse(echo.headers["x-openrig-identity"]), {
+    sub: null,
+    email: "ada@example.test",
+    access: "owner",
+    owner: true,
+    workspace: null,
+  });
+  assert.equal(echo.headers[VIEWER_HEADER], undefined);
+  assert.equal(echo.headers["x-openrig-conversation"], "c1", "the conversation key reaches collab");
+  assert.equal(
+    echo.headers["x-openrig-person"],
+    undefined,
+    "no person is known from a viewer: none written, the client's dropped",
+  );
+  // The loopback port: a forged identity never reaches the provider.
+  const tcp = JSON.parse(
+    (
+      await get(s.port, "/api/echo", {
+        "x-openrig-identity": "forged",
+        [VIEWER_HEADER]: viewer,
+        "x-openrig-person": "mallory",
+      })
+    ).body,
+  );
+  assert.equal(tcp.headers["x-openrig-identity"], undefined);
+  assert.equal(tcp.headers[VIEWER_HEADER], undefined);
+  assert.equal(
+    tcp.headers["x-openrig-person"],
+    undefined,
+    "with a viewer socket, the loopback port's person header is stripped too",
+  );
+  // The socket: no viewer, or an upgrade or a CONNECT, is refused.
+  assert.equal((await overSocket(sock, "GET", "/api/echo")).status, 403);
+  assert.equal(
+    (
+      await overSocket(
+        sock,
+        "GET",
+        "/chat",
+        { [VIEWER_HEADER]: viewer },
+        { upgradeTo: "websocket" },
+      )
+    ).status,
+    400,
+  );
+  assert.equal(
+    (await overSocket(sock, "CONNECT", "example.test:443", { [VIEWER_HEADER]: viewer })).status,
+    400,
+  );
+});
+
+test("a viewer socket is off behind server hooks (they own identity), and with a bad setting; the Studio still starts", async (t) => {
+  const f = fixture(t);
+  write(path.join(f.studio, "door.mjs"), HOOK);
+  const s = await f.start({
+    serverHooks: "door.mjs",
+    viewerSocket: path.join(path.dirname(f.studio), "v", "viewer.sock"),
+  });
+  for (let i = 0; i < 150 && !/viewer socket off/.test(s.log()); i++) await delay(40);
+  assert.match(s.log(), /viewer socket off: only with the loopback gate/);
+  const g = fixture(t);
+  const bad = await g.start({ viewerSocket: "relative/viewer.sock" });
+  await bad.ready();
+  assert.match(bad.log(), /viewer socket off: the viewer socket's path must be absolute/);
 });
