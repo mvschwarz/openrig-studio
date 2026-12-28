@@ -1,0 +1,710 @@
+// lib/pass-admission: a server-hooks admission on the signed pass (contract/pass-admission.md). A fixture issuer on loopback (keys made
+// here); nothing reaches the network. The invariants first: no pass, no admission (no local exemption); a client's identity headers never
+// pass; the verdict answers before the host's 2 s bound; an admission error is "unavailable", never a sign-out.
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { createPassVerifier } from "../lib/signed-pass/verifier.mjs";
+import { createSubjectState } from "../lib/signed-pass/subject-state.mjs";
+import { createAdmission, whereOf } from "../lib/pass-admission/admission.mjs";
+import {
+  admitOnly,
+  admitAnyVerified,
+  DEADLINE_MS,
+  withDeadline,
+} from "../lib/pass-admission/verdict.mjs";
+import { WORDS, UNAVAILABLE_WORDS } from "../lib/pass-admission/answers.mjs";
+import {
+  IDENTITY_HEADER,
+  identityFrom,
+  checkPersonHeader,
+} from "../lib/pass-admission/headers.mjs";
+import { createPeople } from "../lib/pass-admission/people.mjs";
+
+// An e-mail outside Latin-1, from character codes so the file stays ASCII.
+const NON_LATIN_EMAIL = `zo${String.fromCharCode(0xeb)}.${String.fromCharCode(0x674e)}@example.test`;
+const CLIENT = "studio-client",
+  ENV = "test-env",
+  STATE_KEY = "state-read-key-0123456789abcdef",
+  ORIGIN = "https://studio.example.test";
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const epochOf = (s) =>
+  crypto.createHash("sha256").update(String(s)).digest("base64url").slice(0, 22);
+
+async function startIssuer(t) {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync("ec", { namedCurve: "P-256" });
+  const kid = "k1",
+    jwk = { ...publicKey.export({ format: "jwk" }), kid, use: "sig", alg: "ES256" };
+  const sign = (header, claims) => {
+    const h = b64({ alg: "ES256", kid, ...header }),
+      p = b64(claims);
+    return `${h}.${p}.${crypto.sign("sha256", Buffer.from(`${h}.${p}`), { key: privateKey, dsaEncoding: "ieee-p1363" }).toString("base64url")}`;
+  };
+  const states = new Map(),
+    held = new Set(),
+    iss = { mode: "up", hits: 0 };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, "http://x");
+    if (iss.mode === "hang") {
+      held.add(res);
+      return;
+    }
+    if (url.pathname === "/oidc/jwks") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ keys: [jwk] }));
+    }
+    if (url.pathname === "/api/session/states") {
+      iss.hits++;
+      if (req.headers.authorization !== `Bearer ${STATE_KEY}`) {
+        res.writeHead(403);
+        return res.end();
+      }
+      const out = String(url.searchParams.get("subs") ?? "")
+        .split(",")
+        .filter(Boolean)
+        .map((sub) => {
+          const st = states.get(sub),
+            iat = Math.floor(Date.now() / 1000);
+          return sign(
+            { typ: "openrig-session-state+jwt" },
+            {
+              iss: iss.url,
+              aud: CLIENT,
+              env: ENV,
+              sub,
+              iat,
+              exp: iat + 60,
+              ...(st?.live ? { live: true, epoch: st.epoch } : { live: false }),
+            },
+          );
+        });
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify(out));
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  iss.url = `http://127.0.0.1:${server.address().port}`;
+  iss.pass = ({
+    email = "ada@example.test",
+    access = "collaborator",
+    workspace = "full",
+    sub = `s-${crypto.createHash("sha256").update(email).digest("hex").slice(0, 20)}`,
+  } = {}) => {
+    const epoch = epochOf(sub),
+      iat = Math.floor(Date.now() / 1000);
+    states.set(sub, { live: true, epoch });
+    return {
+      token: sign(
+        { typ: "openrig-studio+jwt" },
+        {
+          iss: iss.url,
+          aud: CLIENT,
+          sub,
+          email,
+          access,
+          workspace,
+          epoch,
+          iat,
+          exp: iat + 3600,
+          jti: crypto.randomUUID(),
+        },
+      ),
+      sub,
+    };
+  };
+  t.after(() => {
+    for (const r of held) r.destroy();
+    server.closeAllConnections?.();
+    server.close();
+  });
+  return iss;
+}
+
+function admissionFor(t, iss, where, over = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-admission-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const verify =
+    over.verify ??
+    createPassVerifier({ issuer: iss.url, aud: CLIENT, jwksUrl: `${iss.url}/oidc/jwks` });
+  const subjects = createSubjectState(
+    { issuer: iss.url, client: CLIENT, env: ENV, key: STATE_KEY },
+    { persistFile: path.join(dir, `s-${where}.json`) },
+  );
+  const a = createAdmission({
+    where,
+    verify,
+    subjects,
+    origins: [ORIGIN],
+    admits: admitAnyVerified,
+    ...over,
+  });
+  t.after(() => a.close());
+  return { a, dir };
+}
+
+async function serve(t, a) {
+  const server = http.createServer((req, res) => {
+    Promise.resolve(
+      a.admission.http(req, res, (p) => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(
+          JSON.stringify({
+            principal: { ...p, sessions: typeof p.sessions?.register },
+            headers: req.headers,
+          }),
+        );
+      }),
+    ).catch(() => {
+      res.writeHead(500);
+      res.end();
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  const base = `http://127.0.0.1:${server.address().port}`;
+  // http.request, not fetch: fetch sets sec-fetch-mode itself, and a page load is told by it.
+  return (p, { pass, headers = {} } = {}) =>
+    new Promise((resolve, reject) => {
+      const req = http.request(
+        base + p,
+        { agent: false, headers: { ...(pass ? { "x-openrig-signin": pass } : {}), ...headers } },
+        (res) => {
+          let body = "";
+          res.setEncoding("utf8");
+          res.on("data", (c) => {
+            body += c;
+          });
+          res.on("end", () => {
+            let json = null;
+            try {
+              json = JSON.parse(body);
+            } catch {
+              /* a page */
+            }
+            resolve({
+              status: res.statusCode,
+              kind: res.headers["x-openrig-front-door"] ?? null,
+              body,
+              json,
+            });
+          });
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+}
+
+test("no pass is never admitted, whatever the request looks like: no loopback or local exemption", async (t) => {
+  const iss = await startIssuer(t);
+  const ask = await serve(t, admissionFor(t, iss, "ui").a);
+  const api = await ask("/api/x");
+  assert.deepEqual([api.status, api.kind, api.json.why], [403, "closed", WORDS.api]);
+  const page = await ask("/", {
+    headers: { accept: "text/html", "sec-fetch-mode": "navigate", host: "127.0.0.1" },
+  });
+  assert.equal(page.status, 403);
+  assert.match(page.body, /signed out/);
+});
+
+test("a verified pass with a live session is admitted by default, whatever its labels; the principal carries exp and sessions", async (t) => {
+  const iss = await startIssuer(t);
+  const ask = await serve(t, admissionFor(t, iss, "ui").a);
+  for (const access of ["owner", "collaborator", "evaluator", undefined]) {
+    const r = await ask("/api/x", {
+      pass: iss.pass({ email: `p-${access}@example.test`, access }).token,
+    });
+    assert.equal(r.status, 200, `access ${access}`);
+    assert.equal(r.json.principal.sessions, "function");
+    assert.ok(r.json.principal.exp > Date.now() / 1000);
+  }
+});
+
+test("the operator's rule refuses labels before the issuer is asked, and says it isn't theirs rather than signed out", async (t) => {
+  const iss = await startIssuer(t);
+  const ask = await serve(
+    t,
+    admissionFor(t, iss, "ui", {
+      admits: admitOnly({ access: ["owner", "collaborator"], workspace: "full" }),
+    }).a,
+  );
+  const before = iss.hits;
+  const r = await ask("/", {
+    pass: iss.pass({ access: "evaluator" }).token,
+    headers: { accept: "text/html", "sec-fetch-mode": "navigate" },
+  });
+  assert.equal(r.status, 403);
+  assert.match(r.body, /data-door-not-yours/);
+  assert.equal(iss.hits, before, "no session ask for a pass the rule refuses");
+  assert.equal(
+    (await ask("/api/x", { pass: iss.pass({ email: "f@example.test", workspace: "files" }).token }))
+      .status,
+    403,
+  );
+  assert.equal(
+    (await ask("/api/x", { pass: iss.pass({ email: "o@example.test", access: "owner" }).token }))
+      .status,
+    200,
+  );
+});
+
+test("the UI host drops a client's identity headers (both); the SDK writes only the verified ones, encoded, from the same pass", async (t) => {
+  const iss = await startIssuer(t);
+  const forged = {
+    [IDENTITY_HEADER]: '{"owner":true}',
+    "x-openrig-person": "someone-else",
+    cookie: "app=1; front_s=secret",
+  };
+  const people = { personOf: (v) => `m-${v.sub.toLowerCase()}`, ensure: async () => false };
+  const ui = await serve(
+    t,
+    admissionFor(t, iss, "ui", { personHeader: "x-openrig-person", people }).a,
+  );
+  const u = await ui("/api/x", { pass: iss.pass().token, headers: forged });
+  assert.equal(u.json.headers[IDENTITY_HEADER], undefined);
+  assert.equal(u.json.headers["x-openrig-person"], undefined);
+  assert.ok(
+    u.json.headers["x-openrig-signin"],
+    "the UI host keeps the pass for the SDK's own check",
+  );
+  const sdk = await serve(
+    t,
+    admissionFor(t, iss, "sdk", {
+      personHeader: "x-openrig-person",
+      people,
+      dropCookie: (n) => n.startsWith("front_"),
+    }).a,
+  );
+  const p = iss.pass({ email: "zo\u00eb@example.test" });
+  const s = await sdk("/api/x", { pass: p.token, headers: forged });
+  assert.deepEqual(identityFrom(s.json.headers[IDENTITY_HEADER]), {
+    sub: p.sub,
+    email: "zo\u00eb@example.test",
+    access: "collaborator",
+    owner: false,
+    workspace: "full",
+  });
+  assert.equal(s.json.headers["x-openrig-person"], encodeURIComponent(`m-${p.sub.toLowerCase()}`));
+  assert.equal(s.json.headers["x-openrig-signin"], undefined, "apps never see the pass");
+  assert.equal(
+    s.json.headers.cookie,
+    "app=1",
+    "the operator's own sign-in cookie never reaches apps",
+  );
+});
+
+test("another site's page is refused; an issuer that never answers is 'unavailable' within the deadline, under the host's 2 s", async (t) => {
+  assert.ok(DEADLINE_MS < 2000);
+  const iss = await startIssuer(t);
+  const ask = await serve(t, admissionFor(t, iss, "ui", { deadlineMs: 300 }).a);
+  const other = await ask("/api/x", {
+    pass: iss.pass().token,
+    headers: { origin: "https://elsewhere.example.test" },
+  });
+  assert.deepEqual([other.status, other.kind], [403, "closed"]);
+  iss.mode = "hang";
+  const t0 = Date.now(),
+    r = await ask("/api/x", { pass: iss.pass({ email: "late@example.test" }).token });
+  assert.deepEqual([r.status, r.kind, r.json.retry], [503, "unavailable", true]);
+  assert.ok(Date.now() - t0 < 1500);
+});
+
+test("an admission error is 'unavailable', never a sign-out", async (t) => {
+  const iss = await startIssuer(t);
+  const ask = await serve(
+    t,
+    admissionFor(t, iss, "ui", {
+      verify: async () => {
+        throw new Error("boom");
+      },
+    }).a,
+  );
+  const r = await ask("/api/x", { pass: "x.y.z" });
+  assert.deepEqual([r.status, r.kind], [503, "unavailable"]);
+});
+
+test("the default words name no service; the operator's words replace them", async (t) => {
+  for (const w of [...Object.values(WORDS), ...Object.values(UNAVAILABLE_WORDS)]) {
+    const text = typeof w === "function" ? w("Lab") : w;
+    assert.doesNotMatch(text, /\.ai\b|@|cloud/i, text);
+  }
+  const iss = await startIssuer(t);
+  const ask = await serve(
+    t,
+    admissionFor(t, iss, "ui", { words: { api: "Sign in at Example first." } }).a,
+  );
+  assert.equal((await ask("/api/x")).json.why, "Sign in at Example first.");
+});
+
+test("people: the operator's rule names the key; a new person is registered once, under the rule's id; an existing id is never claimed", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const listed = ["taken-id"],
+    calls = [];
+  const run = async (args) => {
+    calls.push(args.join(" "));
+    if (args[2] === "list")
+      return JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) });
+    if (args[2] === "add") {
+      listed.push(args[3]);
+      return "";
+    }
+    throw new Error("unexpected");
+  };
+  const rule = (v) => ({
+    key: `sub:${v.sub}`,
+    id: v.sub === "taken" ? "taken-id" : `m-${v.sub}`,
+    displayName: "Member",
+  });
+  const people = createPeople({
+    personOf: rule,
+    boundFile: path.join(dir, "bound.json"),
+    run,
+    canAdd: (v) => ["owner", "collaborator"].includes(v.access),
+  });
+  assert.equal(people.personOf({ sub: "abc", access: "owner" }), null);
+  assert.equal(await people.ensure({ sub: "abc", access: "owner" }), true);
+  assert.equal(people.personOf({ sub: "abc", access: "owner" }), "m-abc");
+  assert.equal(await people.ensure({ sub: "abc", access: "owner" }), false, "registered once");
+  assert.equal(calls.filter((c) => c.includes(" add ")).length, 1);
+  assert.equal(await people.ensure({ sub: "taken", access: "collaborator" }), false);
+  assert.equal(
+    people.personOf({ sub: "taken", access: "collaborator" }),
+    null,
+    "an id Core already lists is never claimed by a match alone",
+  );
+  assert.equal(
+    await people.ensure({ sub: "ev", access: "evaluator" }),
+    false,
+    "canAdd decides who is registered",
+  );
+  assert.equal(fs.statSync(path.join(dir, "bound.json")).mode & 0o777, 0o600);
+  // The other process reads the same link, read-only.
+  const other = createPeople({ personOf: rule, boundFile: path.join(dir, "bound.json") });
+  assert.equal(other.personOf({ sub: "abc" }), "m-abc");
+});
+
+test("people: a cap per access label holds new people for a day; only an add that succeeded counts", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const listed = [];
+  const run = async (args) =>
+    args[2] === "list"
+      ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+      : (listed.push(args[3]), "");
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "R" }),
+    boundFile: path.join(dir, "b.json"),
+    run,
+    canAdd: () => true,
+    addsPerDay: { evaluator: 1 },
+  });
+  assert.equal(await people.ensure({ email: "r1@example.test", access: "evaluator" }), true);
+  assert.equal(await people.ensure({ email: "r2@example.test", access: "evaluator" }), false);
+  assert.equal(
+    await people.ensure({ email: "m1@example.test", access: "collaborator" }),
+    true,
+    "another label isn't capped",
+  );
+});
+
+test("whereOf: the host's word, else the SDK's surfaces; anything else keeps Studio off", () => {
+  assert.equal(whereOf({ host: "sdk" }), "sdk");
+  assert.equal(whereOf({ surfaces: () => [] }), "ui");
+  assert.equal(whereOf({ surfaces: () => ["floor", "files"] }), "sdk");
+  assert.throws(() => whereOf({ surfaces: () => ["files"] }));
+  assert.throws(() => whereOf({}));
+});
+
+// Hardening cases: each with its own test.
+
+/** A raw upgrade through the admission: resolves the first status line the client reads, and the principal when admitted. */
+async function upgradeThrough(t, a, headers) {
+  const server = http.createServer();
+  let principal = null;
+  server.on("upgrade", (req, socket, head) => {
+    a.admission.upgrade(req, socket, head, (p) => {
+      principal = { ...p, sessions: typeof p.sessions?.register, seen: req.headers };
+      socket.end(
+        "HTTP/1.1 101 Switching Protocols\r\nupgrade: websocket\r\nconnection: Upgrade\r\n\r\n",
+      );
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  t.after(() => {
+    server.closeAllConnections?.();
+    server.close();
+  });
+  const status = await new Promise((resolve, reject) => {
+    const req = http.request({
+      host: "127.0.0.1",
+      port: server.address().port,
+      path: "/ws",
+      agent: false,
+      headers: {
+        connection: "Upgrade",
+        upgrade: "websocket",
+        "sec-websocket-version": "13",
+        "sec-websocket-key": "dGhlIHNhbXBsZSBub25jZQ==",
+        ...headers,
+      },
+    });
+    req.on("upgrade", (res, socket) => {
+      socket.destroy();
+      resolve(res.statusCode);
+    });
+    req.on("response", (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  return { status, principal };
+}
+
+test("upgrades: no pass is refused with the kind; a verified pass is admitted; a hung issuer is unavailable", async (t) => {
+  const iss = await startIssuer(t);
+  assert.equal((await upgradeThrough(t, admissionFor(t, iss, "ui").a, {})).status, 403);
+  const ok = await upgradeThrough(
+    t,
+    admissionFor(t, iss, "sdk", {
+      personHeader: "x-openrig-person",
+      people: { personOf: () => "m-1", ensure: async () => false },
+    }).a,
+    {
+      "x-openrig-signin": iss.pass().token,
+      "X-OpenRig-Identity": '{"owner":true}',
+      "x-openrig-person": "eve",
+    },
+  );
+  assert.equal(ok.status, 101);
+  assert.equal(ok.principal.sessions, "function");
+  assert.equal(identityFrom(ok.principal.seen[IDENTITY_HEADER]).owner, false);
+  assert.equal(ok.principal.seen["x-openrig-person"], "m-1");
+  iss.mode = "hang";
+  assert.equal(
+    (
+      await upgradeThrough(t, admissionFor(t, iss, "ui", { deadlineMs: 200 }).a, {
+        "x-openrig-signin": iss.pass({ email: "h@example.test" }).token,
+      })
+    ).status,
+    503,
+  );
+});
+
+test("forged identity in every view: rawHeaders, case variants and duplicates go; no known person means no person header at all", async (t) => {
+  const iss = await startIssuer(t);
+  const { a } = admissionFor(t, iss, "sdk", {
+    personHeader: "X-OpenRig-Person",
+    people: { personOf: () => null, ensure: async () => false },
+  });
+  const p = iss.pass();
+  const req = {
+    method: "GET",
+    url: "/api/x",
+    rawHeaders: [
+      "x-openrig-signin",
+      p.token,
+      "X-OPENRIG-IDENTITY",
+      "a",
+      "x-openrig-identity",
+      "b",
+      "X-OpenRig-Person",
+      "eve",
+      "x-openrig-person",
+      "mallory",
+      "Accept",
+      "*/*",
+    ],
+    headers: {
+      "x-openrig-signin": p.token,
+      "x-openrig-identity": "a, b",
+      "x-openrig-person": "eve, mallory",
+      accept: "*/*",
+    },
+    headersDistinct: {
+      "x-openrig-signin": [p.token],
+      "x-openrig-identity": ["a", "b"],
+      "x-openrig-person": ["eve", "mallory"],
+      accept: ["*/*"],
+    },
+  };
+  let admitted = null;
+  await a.admission.http(
+    req,
+    {
+      writeHead() {
+        throw new Error("refused");
+      },
+    },
+    (pr) => {
+      admitted = pr;
+    },
+  );
+  assert.ok(admitted);
+  const raw = req.rawHeaders.filter((_, i) => i % 2 === 0).map((h) => h.toLowerCase());
+  assert.equal(
+    raw.filter((h) => h === IDENTITY_HEADER).length,
+    1,
+    "exactly one identity: the verified one",
+  );
+  assert.equal(
+    raw.includes("x-openrig-person"),
+    false,
+    "no person known: no person header, and the forged ones are gone",
+  );
+  assert.equal(raw.includes("x-openrig-signin"), false);
+  for (const view of [req.headers, req.headersDistinct])
+    assert.equal(view["x-openrig-person"], undefined);
+  assert.equal(identityFrom(req.headers[IDENTITY_HEADER]).sub, p.sub);
+  assert.deepEqual(req.headersDistinct[IDENTITY_HEADER], [req.headers[IDENTITY_HEADER]]);
+});
+
+test("the identity header stays JSON (what providers parse), with every non-ASCII character escaped so Node accepts it", async (t) => {
+  const iss = await startIssuer(t);
+  const { a } = admissionFor(t, iss, "sdk");
+  const p = iss.pass({ email: NON_LATIN_EMAIL });
+  const req = {
+    method: "GET",
+    url: "/",
+    rawHeaders: ["x-openrig-signin", p.token],
+    headers: { "x-openrig-signin": p.token },
+  };
+  await a.admission.http(req, {}, () => {});
+  const value = req.headers[IDENTITY_HEADER];
+  assert.match(value, /^[\x20-\x7e]+$/);
+  assert.equal(JSON.parse(value).email, NON_LATIN_EMAIL);
+  assert.doesNotThrow(() => http.validateHeaderValue(IDENTITY_HEADER, value));
+});
+
+test("the rule fails closed: admits is required, and admitOnly refuses a malformed or empty rule when it's built", async (t) => {
+  const iss = await startIssuer(t);
+  assert.throws(() => admissionFor(t, iss, "ui", { admits: undefined }), /admits rule/);
+  for (const bad of [
+    undefined,
+    {},
+    { access: "owner" },
+    { acces: ["owner"] },
+    { access: [] },
+    { access: [""] },
+    { workspace: 3 },
+    [],
+  ]) {
+    assert.throws(() => admitOnly(bad), undefined, JSON.stringify(bad));
+  }
+  const rule = admitOnly({ access: ["owner", "collaborator"], workspace: "full" });
+  assert.deepEqual(
+    [
+      rule({ access: "owner", workspace: "full" }),
+      rule({ access: "evaluator", workspace: "full" }),
+      rule({ access: "owner", workspace: "files" }),
+    ],
+    [true, "access", "workspace"],
+  );
+});
+
+test("a person header that would overwrite or delete what the admission relies on is refused when it's built", async (t) => {
+  for (const bad of [
+    "host",
+    "cookie",
+    "content-length",
+    "x-openrig-signin",
+    "X-OpenRig-Identity",
+    "a b",
+    "",
+  ])
+    assert.throws(() => checkPersonHeader(bad), undefined, bad);
+  assert.equal(checkPersonHeader(" X-OpenRig-Person "), "x-openrig-person");
+  const iss = await startIssuer(t);
+  assert.throws(() => admissionFor(t, iss, "ui", { personHeader: "x-openrig-signin" }));
+});
+
+test("the deadline can't be set past the host's 2 s bound; a throwing onAct never fails an admitted request", async (t) => {
+  const t0 = Date.now();
+  assert.deepEqual(await withDeadline(new Promise(() => {}), 60_000), {
+    ok: false,
+    reason: "deadline",
+  });
+  assert.ok(Date.now() - t0 < 2000);
+  const iss = await startIssuer(t);
+  const lines = [];
+  const ask = await serve(
+    t,
+    admissionFor(t, iss, "ui", {
+      onAct: () => {
+        throw new Error("marker");
+      },
+      log: (l) => lines.push(l),
+    }).a,
+  );
+  const r = await ask("/", {
+    pass: iss.pass().token,
+    headers: { accept: "text/html", "sec-fetch-mode": "navigate" },
+  });
+  assert.equal(r.status, 200);
+  assert.ok(lines.some((l) => /onAct failed \(marker\)/.test(l)));
+});
+
+test("people: two keys whose rule gives one id never share a person, even after an add whose link wasn't saved", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const listed = [];
+  const bound = path.join(dir, "bound.json");
+  const run = async (args) =>
+    args[2] === "list"
+      ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+      : (listed.push(args[3]), "");
+  // An id rule that two keys share: the e-mail's local part.
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" }),
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+  });
+  // The first key's add lands in Core but its link isn't saved (the folder can't be written yet).
+  fs.writeFileSync(bound, "{}");
+  fs.chmodSync(dir, 0o500);
+  assert.equal(await people.ensure({ email: "sam@corp.test", access: "collaborator" }), false);
+  fs.chmodSync(dir, 0o700);
+  assert.deepEqual(listed, ["sam"]);
+  assert.equal(
+    await people.ensure({ email: "sam@evil.test", access: "collaborator" }),
+    false,
+    "another key never takes the id this binder added for the first",
+  );
+  assert.equal(people.personOf({ email: "sam@evil.test" }), null);
+});
+
+test("people: keys are normalised by the operator's rule, and a key like 'constructor' is just a key", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bound = path.join(dir, "bound.json");
+  fs.writeFileSync(
+    bound,
+    JSON.stringify({ people: { "Ann@Example.Test": "ann-1" }, humanPrincipals: {} }),
+  );
+  const lower = (k) => k.toLowerCase();
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: "x", displayName: "A" }),
+    boundFile: bound,
+    normalizeKey: lower,
+    links: { "BOSS@Example.Test": "boss-1" },
+  });
+  assert.equal(
+    people.personOf({ email: "ann@example.test" }),
+    "ann-1",
+    "a mixed-case key carried over still matches",
+  );
+  assert.equal(people.personOf({ email: "boss@example.test" }), "boss-1");
+  assert.equal(people.personOf({ email: "constructor" }), null);
+});

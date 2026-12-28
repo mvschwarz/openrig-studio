@@ -43,6 +43,7 @@ looking at needs `focus.md`.
 | `drive.md` | How an agent operates a surface the user already has open |
 | `annotations.md` | Marking up any surface from the shell, and the sub-context a surface may declare |
 | `signed-pass.md` | Signed-pass sign-in: the pass, the session statements, the stream codes, and the verifier every door and Studio share |
+| `pass-admission.md` | **provisional.** A server-hooks admission on the signed pass: the verdict, the refusal answers, the header rewrite and the people binder a Studio host loads in both processes |
 
 Two schemas sit beside them: `surface-row.schema.json` for a manifest row, and
 `app-manifest.schema.json` for `app.json`.
