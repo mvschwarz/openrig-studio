@@ -743,7 +743,7 @@ test("people: an add whose link's save failed is linked after a restart, from th
   assert.equal(later.personOf({ email: "someone-else@corp.test" }), null);
 });
 
-test("people: when even the add's intent can't be saved, the add goes ahead and this process links them on the next try", async (t) => {
+test("people: when even the add's intent can't be saved, nobody is added yet; once it can be, the add is made and they're linked", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const listed = [];
@@ -771,15 +771,83 @@ test("people: when even the add's intent can't be saved, the add goes ahead and 
     now: () => clock,
   });
   assert.equal(await people.ensure({ email: "x@corp.test", access: "collaborator" }), false);
-  assert.deepEqual(listed, ["x"], "added, as before");
+  assert.deepEqual(listed, [], "not added while its intent can't be saved");
   writable = true;
   clock += 61_000;
   assert.equal(
     await people.ensure({ email: "x@corp.test", access: "collaborator" }),
     true,
-    "linked on the next try in this process",
+    "added and linked on the next try",
   );
+  assert.deepEqual(listed, ["x"]);
 });
+
+// A stale intent from A's failed add, then B's add of the same id while the bound file can't be
+// written at all (both of B's writes fail). Nothing is added for B then, so there is no add of B's for A to take; whichever key's add is
+// made first once writes come back is that key's own, and the other is refused. In this process and after a restart.
+for (const restart of [false, true]) {
+  for (const first of ["a", "b"]) {
+    test(`people: a stale intent never takes an add made for another key while the bound file couldn't be written (${first} first after${restart ? " a restart" : ""})`, async (t) => {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+      t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+      const bound = path.join(dir, "bound.json");
+      fs.writeFileSync(
+        bound,
+        JSON.stringify({ people: {}, humanPrincipals: {}, pending: { "a@corp.test": "sam" } }),
+      );
+      const listed = [],
+        addedFor = [];
+      let asking = "";
+      const run = async (args) =>
+        args[2] === "list"
+          ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+          : (listed.push(args[3]), addedFor.push(asking), "");
+      let writable = false;
+      const real = boundStore(bound);
+      const store = {
+        read: real.read,
+        save: (add) => {
+          if (!writable) throw new Error("read-only");
+          return real.save(add);
+        },
+      };
+      let clock = 0;
+      const make = () =>
+        createPeople({
+          personOf: (v) => ({ key: v.email, id: "sam", displayName: "Sam" }),
+          boundFile: bound,
+          run,
+          canAdd: () => true,
+          store,
+          now: () => clock,
+        });
+      const ensure = (p, who) => {
+        asking = who;
+        return p.ensure({ email: `${who}@corp.test`, access: "collaborator" });
+      };
+      let people = make();
+      assert.equal(await ensure(people, "b"), false, "B, while nothing can be written: not yet");
+      assert.deepEqual(listed, [], "nothing added for B while its intent couldn't be saved");
+      writable = true;
+      if (restart) people = make();
+      clock += 61_000;
+      const second = first === "a" ? "b" : "a";
+      assert.equal(
+        await ensure(people, first),
+        true,
+        `${first} is linked, to the add made for ${first}`,
+      );
+      assert.equal(
+        await ensure(people, second),
+        false,
+        `${second} is refused: the person is ${first}'s`,
+      );
+      assert.deepEqual(addedFor, [first], "one add, made for the key that holds the person");
+      assert.equal(people.personOf({ email: `${first}@corp.test` }), "sam");
+      assert.equal(people.personOf({ email: `${second}@corp.test` }), null);
+    });
+  }
+}
 
 test("people: keys are normalised by the operator's rule, and a key like 'constructor' is just a key", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
