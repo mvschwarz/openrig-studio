@@ -134,7 +134,9 @@ export function writeAllowed(req, allowedOrigins = new Set()) {
 // owner-only socket of this Studio's user, as x-openrig-viewer. The Studio writes x-openrig-identity from it (pass-admission's
 // admitHeaders), the only place it's written without hooks, and the loopback port strips every client copy. Only with the loopback gate.
 export const VIEWER_HEADER = "x-openrig-viewer";
-const EMAIL = /^[^\s@\x00-\x1f\x7f]{1,128}@[^\s@\x00-\x1f\x7f]{1,125}$/;
+const EMAIL = /^[^\s@]{1,128}@[^\s@]{1,125}$/;
+// No control character anywhere (a header value can't carry one, and an address never has one).
+const hasControl = (s) => [...s].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
 
 /** studio.json "viewerSocket", else STUDIO_VIEWER_SOCKET: { path } or { off: why }, or null when neither names one. */
 export function viewerSocketFrom({ config, env = process.env } = {}) {
@@ -175,7 +177,8 @@ export function viewerOf(req) {
     typeof v.owner !== "boolean" ||
     typeof v.email !== "string" ||
     v.email.length > 254 ||
-    !EMAIL.test(v.email)
+    !EMAIL.test(v.email) ||
+    hasControl(v.email)
   )
     return null;
   return { email: v.email, owner: v.owner };
