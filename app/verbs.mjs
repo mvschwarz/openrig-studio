@@ -21,6 +21,7 @@ export const RUNTIME_OWNED_VERBS = Object.freeze([
   "/api/events", // this runtime's change stream
   "/api/factory/state", // this runtime's view of the floor
   "/api/focus", // focusRecord — module state here
+  "/api/context", // who THIS request names, from the identity header — per request, here
   "/api/drive", // driveOp + generation — module state here
   "/api/capture-target", // captureTarget, resolved against THIS box's bound roots
 ]);

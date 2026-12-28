@@ -233,6 +233,28 @@ refused with 400 naming which.
 box — not the runtime describing itself, so a provider that knows where a real
 studio keeps annotations should serve them under this shape.
 
+## context
+
+Who an app is being shown to. A framed app asks this runtime, not the shell.
+
+### `GET /api/context` — new
+`{ "ok": true, "person": { "id": "<id>" } | null, "source": "host" | "none" }`, with `cache-control: no-store`.
+
+- **Where the person comes from:** only the identity header the deployment configures (`--identity-header` /
+  `OPENRIG_STUDIO_IDENTITY_HEADER`), read on THIS request: the same seam `focus.by` uses (`focus.md`). The deployment sets it
+  from its own idea of who is looking and strips any copy a client sends. The caller's own words (a query, a body, another
+  header) never name a person.
+- **`source: "none"`:** this runtime has no identity source, so `person` is always `null`.
+- **`source: "host"` with `person: null`:** a source is configured, but this request named no one. That's unknown, never a guess.
+- **The id:** the header's value, percent-decoded (header values are bytes, so an id that isn't plain ASCII arrives encoded).
+  A value that can't be an id (bad encoding, control characters, more than 128 characters, blank) names no one.
+- **What it means:** it names; it grants nothing. Read it as "the person this deployment says is looking", as true as the
+  deployment's own check, never as a proof of who is at the keyboard. A process that can reach this runtime's port directly can
+  send the header too.
+- **Runtime-owned:** reserved in `app/verbs.mjs`, so no provider answers it. Anything else (POST, PUT…) is refused with 405.
+- **Detect it** by `context.read` in `GET /api/contract` → `capabilities`.
+- **Not for an app on another origin:** a project app on its own origin can't read this runtime and gets no person.
+
 ## capture
 
 ### `POST /api/capture-target` — stable

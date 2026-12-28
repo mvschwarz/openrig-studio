@@ -56,7 +56,7 @@ Two schemas sit beside them: `surface-row.schema.json` for a manifest row, and
   "contractVersion": "1.0",
   "runtime": { "name": "openrig-studio", "version": "<this runtime package's version, or null>", "flavor": "reference-fixture", "boot": "<opaque id, stable for this process>", "routes": ["/api/contract", "…"] },
   "capabilities": ["contract.meta", "observe.factory-state", "stream.events", "files.read",
-                   "shell.protocol", "focus.read", "focus.write", "drive.read", "drive.write",
+                   "shell.protocol", "focus.read", "focus.write", "context.read", "drive.read", "drive.write",
                    "annotations.read", "annotations.write", "capture.target"],
   "drive": { "listening": false, "reads": 0, "ops": 0, "surfaces": 0 },
   "focus": { "attribution": "caller-declared", "identityHeader": null },

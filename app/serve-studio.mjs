@@ -152,6 +152,7 @@ const CAPABILITIES = [
   "shell.protocol",
   "focus.read",
   "focus.write",
+  "context.read",
   "drive.read",
   "drive.write",
   "annotations.read",
@@ -1400,7 +1401,39 @@ function filesSearch(q) {
 // ADD A ROUTE BY ADDING A ROW, then classify the verb in app/verbs.mjs.
 // A verb ending in `/` is a PREFIX, per the shared grammar (verbMatches).
 const CONTRACT_VERB = "/api/contract";
+// WHO A REQUEST NAMES: the identity header's value on THIS request, as an id. A deployment sets it from its own verified actor and
+// strips any copy a client sends (the same seam focus.by uses). Header values are bytes, so an id that isn't plain ASCII arrives
+// percent-encoded and is decoded here. Anything that can't be an id (bad encoding, control characters, over 128 characters, blank)
+// names no one: null, never a guess.
+const PERSON_ID_MAX = 128;
+function namedPerson(headers) {
+  if (!IDENTITY_HEADER) return null;
+  const raw = headers[IDENTITY_HEADER];
+  if (typeof raw !== "string") return null;
+  let id;
+  try {
+    id = decodeURIComponent(raw).trim();
+  } catch {
+    return null;
+  }
+  return id && id.length <= PERSON_ID_MAX && !/[\u0000-\u001f\u007f]/.test(id) ? id : null;
+}
 const API_ROUTES = [
+  // Who is this app being shown to? Only what the deployment's identity header says, read per request and never cached:
+  // person null with source "host" is "configured, but this request named no one"; source "none" is "this runtime has no
+  // identity source". It names; it grants nothing (contract/runtime-api.md, context).
+  {
+    verb: "/api/context",
+    handler: async (ctx, res) => {
+      if (ctx.method !== "GET") {
+        res.writeHead(405, { "content-type": "application/json", allow: "GET", "cache-control": "no-store" });
+        return res.end(JSON.stringify({ ok: false, error: "context is a read: GET it" }));
+      }
+      const id = namedPerson(ctx.headers);
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      return res.end(JSON.stringify({ ok: true, person: id ? { id } : null, source: IDENTITY_HEADER ? "host" : "none" }));
+    },
+  },
   {
     verb: "/api/focus",
     handler: async (ctx, res) => {
