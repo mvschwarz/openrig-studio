@@ -1013,3 +1013,79 @@ test("people: a stale pending intent never binds a person another key now holds;
     "the stale intent is dropped",
   );
 });
+
+test("people: a stale intent never takes another key's completed add whose link save failed; that key still recovers, with or without a restart", async (t) => {
+  for (const restart of [false, true]) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+    const listed = [];
+    const run = async (args) =>
+      args[2] === "list"
+        ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+        : (listed.push(args[3]), "");
+    const bound = path.join(dir, "bound.json");
+    const rule = (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" });
+    // A's add failed and its process ended before clearing its intent.
+    boundStore(bound).save({ pending: { "sam@a.test": "sam" } });
+    // B adds sam; its final link save fails once.
+    let failLink = true;
+    const real = boundStore(bound);
+    // Only B's link save fails (the trace's condition); every other save works, A's included.
+    const store = {
+      read: real.read,
+      save: (add) => {
+        if (add.people?.["sam@b.test"] && failLink) throw new Error("disk full");
+        return real.save(add);
+      },
+    };
+    let clock = 0;
+    const binder = createPeople({
+      personOf: rule,
+      boundFile: bound,
+      run,
+      canAdd: () => true,
+      store,
+      now: () => clock,
+    });
+    assert.equal(
+      await binder.ensure({ email: "sam@b.test", access: "collaborator" }),
+      false,
+      "B's add landed, its link didn't",
+    );
+    assert.deepEqual(listed, ["sam"]);
+    // A, before B's retry: never B's person.
+    assert.equal(await binder.ensure({ email: "sam@a.test", access: "collaborator" }), false);
+    assert.equal(
+      binder.personOf({ email: "sam@a.test" }),
+      null,
+      `${restart ? "restart" : "same process"}: A never takes B's person`,
+    );
+    // B retries after its interval (in a restarted binder, or this one), with saves working: B is linked, A still isn't.
+    failLink = false;
+    clock += 61_000;
+    const again = restart
+      ? createPeople({
+          personOf: rule,
+          boundFile: bound,
+          run,
+          canAdd: () => true,
+          now: () => clock,
+        })
+      : binder;
+    assert.equal(
+      await again.ensure({ email: "sam@b.test", access: "collaborator" }),
+      true,
+      "B's earned add stays recoverable",
+    );
+    assert.equal(again.personOf({ email: "sam@b.test" }), "sam");
+    assert.equal(again.personOf({ email: "sam@a.test" }), null);
+    const people = boundStore(bound).read().people;
+    assert.deepEqual(
+      Object.entries(people)
+        .filter(([, id]) => id === "sam")
+        .map(([k]) => k),
+      ["sam@b.test"],
+      "one key per person",
+    );
+  }
+});
