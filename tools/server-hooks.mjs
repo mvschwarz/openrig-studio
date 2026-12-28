@@ -158,7 +158,8 @@ export const personHeaderFrom = (env = process.env) => {
 };
 
 /** The viewer a request on the viewer socket names: exactly one x-openrig-viewer, JSON of exactly { email, owner } with owner a real
- *  boolean and email one address. Anything else is null (refused). */
+ *  boolean and email one address, and optionally exp (whole seconds since the epoch, returned as given). Anything else is null (refused).
+ *  Exported so a hook's own listener reads the header the same way. */
 export function viewerOf(req) {
   const all =
     req?.headersDistinct?.[VIEWER_HEADER] ??
@@ -171,8 +172,13 @@ export function viewerOf(req) {
     return null;
   }
   if (!v || typeof v !== "object" || Array.isArray(v)) return null;
-  const keys = Object.keys(v).sort();
+  // Exactly email and owner, and an optional exp: when the viewer's sign-in ends, in whole seconds since the epoch, for a consumer that
+  // checks it (a hook's own listener, before an upgrade). This parser only reads it; it never decides expiry.
+  const keys = Object.keys(v)
+    .filter((k) => k !== "exp")
+    .sort();
   if (keys.length !== 2 || keys[0] !== "email" || keys[1] !== "owner") return null;
+  if ("exp" in v && !(Number.isSafeInteger(v.exp) && v.exp > 0)) return null;
   if (
     typeof v.owner !== "boolean" ||
     typeof v.email !== "string" ||
@@ -181,7 +187,7 @@ export function viewerOf(req) {
     hasControl(v.email)
   )
     return null;
-  return { email: v.email, owner: v.owner };
+  return { email: v.email, owner: v.owner, ...("exp" in v ? { exp: v.exp } : {}) };
 }
 
 /** Every client copy of an identity this Studio writes, off a request the loopback port admits: x-openrig-identity and x-openrig-viewer

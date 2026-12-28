@@ -913,6 +913,27 @@ test("the viewer: exactly one x-openrig-viewer, JSON of exactly { email, owner }
   assert.equal(viewerOf({ headers: {}, headersDistinct: {} }), null, "none");
 });
 
+test("the viewer may carry an expiry: exp, whole seconds since the epoch, returned as given; any other exp is refused", () => {
+  const v = (o) => viewerOf(viewerReq([JSON.stringify(o)]));
+  assert.deepEqual(v({ email: "ada@example.test", owner: false, exp: 1767225600 }), {
+    email: "ada@example.test",
+    owner: false,
+    exp: 1767225600,
+  });
+  assert.deepEqual(
+    v({ email: "ada@example.test", owner: true }),
+    { email: "ada@example.test", owner: true },
+    "no exp: none returned",
+  );
+  for (const exp of ["1767225600", 0, -5, 1.5, null, Number.MAX_SAFE_INTEGER + 2, true])
+    assert.equal(v({ email: "ada@example.test", owner: true, exp }), null, JSON.stringify(exp));
+  assert.equal(
+    v({ email: "ada@example.test", owner: true, exp: 1767225600, person: "p1" }),
+    null,
+    "nothing else beside it",
+  );
+});
+
 test("the viewer socket's setting: studio.json viewerSocket, else STUDIO_VIEWER_SOCKET; absolute and short, else off with why", () => {
   assert.equal(viewerSocketFrom({ config: {}, env: {} }), null);
   assert.deepEqual(

@@ -72,7 +72,9 @@ hooks the socket is off (hooks own identity) and the boot log says so.
   That is the gate: **every process of this user** can connect, and nothing else can. It narrows "every account on this computer"
   (above) to one user; it doesn't tell that user's processes apart.
 - **What it takes:** HTTP only. A WebSocket upgrade or a CONNECT gets `400`. Each request carries exactly one
-  `x-openrig-viewer`: JSON of exactly `{ "email": "<one address>", "owner": <true or false> }`. Anything else is `403`.
+  `x-openrig-viewer`: JSON of exactly `{ "email": "<one address>", "owner": <true or false> }`, optionally with `"exp"`: when the
+  viewer's sign-in ends, in whole seconds since the epoch. Anything else is `403`. This socket reads `exp` but doesn't use it (it takes no
+  upgrades). `viewerOf` (tools/server-hooks.mjs) is the one parser, for any listener that takes this header.
 - **Its checks:** no `Host` check (the socket is the gate, and a host's socket request names no port). The Funnel refusal stays
   (`STUDIO_FUNNEL_EXPOSED`, any `Tailscale-Funnel-Request`). A change (any method but `GET`, `HEAD` and `OPTIONS`) needs an `Origin`
   listed in `STUDIO_ALLOWED_ORIGINS`, or no `Origin` and a `Sec-Fetch-Site` that doesn't say another site sent it: never "this
