@@ -60,7 +60,15 @@ if(process.argv[2]==='yes')d.appsRoot+='-changed';const t=p+'.temp';fs.writeFile
     holder.stdin.end("release\n");
     const code = await ended;
     assert.equal(code, changedRoot ? 1 : 0, log);
-    if (changedRoot) assert.match(log, /retry the same command with --force --enable/);
+    // Registered, never "enabled": the plain line and the command that finishes it.
+    if (changedRoot) {
+      assert.match(log, /Registered but not turned on: counter's files are in place/);
+      assert.match(
+        log,
+        /finish with:\n  OPENRIG_STUDIO_DIR=\S+ node \S+install-app\.mjs \S+ --enable --force/,
+      );
+      assert.doesNotMatch(log, /enabled\s+-> studio\.json/);
+    }
     const actual = JSON.parse(fs.readFileSync(config));
     assert.equal(actual.custom, "concurrent customer edit");
     assert.deepEqual(actual.apps, changedRoot ? ["another"] : ["another", "counter"]);

@@ -390,7 +390,9 @@ export function refreshExtensions({
             entry,
             argsFor(command.args, pkg, nextPorts, roots, stateDir),
             env,
-            main ? { kind: "provider", port: nextPorts.get(pkg) } : { kind: "companion" },
+            main
+              ? { kind: "provider", port: nextPorts.get(pkg), alone: true }
+              : { kind: "companion", alone: true },
           );
         }
         changes.set(pkg, { spec, labels, port: nextPorts.get(pkg) });

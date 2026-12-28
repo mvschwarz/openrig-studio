@@ -215,7 +215,7 @@ function main() {
         `  rig ui install-app ${rel}/app --provider ${rel}/provider\n` +
         `It shows in Studio's Apps within a few seconds, no restart. After a change, add it again with --replace.\n` +
         `On an OpenRig without that command (0.8.4 and earlier), the same step is:\n` +
-        `  OPENRIG_STUDIO_DIR=~/.openrig/studio node <sdk>/tools/install-app.mjs ${rel}/app --provider ${rel}/provider --enable\n` +
+        `  OPENRIG_STUDIO_DIR=~/.openrig/studio node <sdk>/tools/install-app.mjs ${rel}/app --provider ${rel}/provider\n` +
         `${rel}/README.md has the details.\n`,
     );
     return;

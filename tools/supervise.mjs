@@ -9,6 +9,9 @@
 //     (1 s, 2 s, 4 s … 30 s);
 //   - more than `maxRestarts` exits inside `windowMs` means it can't stay up: the box stops everything and exits non-zero,
 //     so whatever supervises the box (launchd KeepAlive) restarts it whole, rather than serving half a studio;
+//   - except an app's own process (a provider or its companion, started with meta.alone): it's left stopped and reported
+//     (gave_up in health), and the rest of the studio keeps running. A broken app must never take the studio around it down,
+//     and restarting the box whole can't mend an app that can't start;
 //   - health() reports each child: up, pid, port, restarts in the window, last exit;
 //   - remove(label) retires one child for good (a provider an extension replaced): its queued restart is cancelled.
 import { spawn } from "node:child_process";
@@ -31,6 +34,11 @@ export function createSupervisor({
   function start(label, cmd, args, opts = {}, meta = {}) {
     const e = kids.get(label) ?? { label, meta, restarts: [], last_exit: null };
     kids.set(label, e);
+    // Started again from outside after it gave up (a reinstall): a fresh count.
+    if (e.gave_up) {
+      e.restarts = [];
+      e.gave_up = null;
+    }
     const { onStderr, ...spawnOpts } = opts;
     e.child = spawnFn(cmd, args, spawnOpts);
     if (onStderr) onStderr(e.child.stderr);
@@ -44,6 +52,13 @@ export function createSupervisor({
       log(`studio: ${label} exited (code ${code ?? "none"}, signal ${signal ?? "none"})`);
       const t = now();
       e.restarts = e.restarts.filter((x) => t - x < windowMs);
+      if (e.restarts.length >= maxRestarts && e.meta?.alone) {
+        e.gave_up = new Date(t).toISOString();
+        log(
+          `studio: ${label} exited ${maxRestarts + 1} times in ${Math.round(windowMs / 60000)} min; left stopped, and the rest of the studio keeps running`,
+        );
+        return;
+      }
       if (e.restarts.length >= maxRestarts) {
         log(
           `studio: ${label} exited ${maxRestarts + 1} times in ${Math.round(windowMs / 60000)} min; stopping the studio so its own supervisor restarts it whole`,
@@ -86,6 +101,7 @@ export function createSupervisor({
       started_at: e.started_at,
       restarts_recent: e.restarts.length,
       last_exit: e.last_exit,
+      ...(e.gave_up ? { gave_up: e.gave_up } : {}),
     }));
   return {
     start,

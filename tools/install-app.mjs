@@ -17,8 +17,11 @@
 // INSTALLED apps into a running rail. This is the layer above it — acquiring an
 // app so there is something to compose.
 //
-//   OPENRIG_STUDIO_DIR=<studio> node tools/install-app.mjs <source-dir> [--provider <provider-dir>] [--enable] [--force] [--allow-outside-imports]
+//   OPENRIG_STUDIO_DIR=<studio> node tools/install-app.mjs <source-dir> [--provider <provider-dir>] [--no-enable] [--force] [--allow-outside-imports]
 //   OPENRIG_STUDIO_DIR=<studio> node tools/install-app.mjs --check <app-id>
+//
+// An installed app is turned on (added to studio.json's apps) unless --no-enable (or --register-only) stages it,
+// as Core's `rig ui install-app` always does: an app an agent builds or adds for its person is meant to be seen.
 //
 // On a RELEASE-MANAGED workspace (tools/studio-release.mjs installed it), appsRoot
 // is a generated code generation. The workspace's own code never goes there: the app (and its
@@ -47,13 +50,14 @@ import {
 } from "../lib/releases/workspace.mjs";
 import { studioRoot } from "./studio-root.mjs";
 
-const USAGE = `usage: OPENRIG_STUDIO_DIR=<studio> node install-app.mjs <source-dir> [--provider <provider-dir>] [--enable] [--force] [--allow-outside-imports]
+const USAGE = `usage: OPENRIG_STUDIO_DIR=<studio> node install-app.mjs <source-dir> [--provider <provider-dir>] [--no-enable] [--force] [--allow-outside-imports]
        OPENRIG_STUDIO_DIR=<studio> node install-app.mjs --check <app-id>
 
-  --enable                 also add the app to studio.json's apps, so Studio lists it. Without it the app is
-                           registered (its files in place and linked) but not listed.
+  The app is turned on: added to studio.json's apps, so Studio lists it.
+  --no-enable              register it without turning it on (its files in place and linked, not listed), to stage it.
+                           --register-only says the same.
   --provider <dir>         the app's own provider folder, installed with it.
-  --force                  replace an app that's already installed. Add --enable too if it isn't enabled yet.
+  --force                  replace an app that's already installed.
   --allow-outside-imports  install a provider that imports files from outside its own folder.
   --check <app-id>         audit an installed app; changes nothing.`;
 // Before anything else (even before finding the Studio), so --help works from any folder.
@@ -80,6 +84,23 @@ const valueOf = (f) => {
   return i >= 0 ? argv[i + 1] : undefined;
 };
 const positional = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--provider");
+// On unless staged, as `rig ui install-app` does. --enable is still accepted, and means the default.
+const optOut = ["--no-enable", "--register-only"].find((f) => has(f)) ?? "";
+if (optOut && has("--enable")) {
+  console.error(`${optOut} and --enable say opposite things. Use one.\n\n${USAGE}`);
+  process.exit(2);
+}
+const ENABLE = !optOut;
+// The same command without the opt-out: what finishes turning it on.
+const againCommand = () =>
+  [
+    `OPENRIG_STUDIO_DIR=${STUDIO}`,
+    "node",
+    process.argv[1],
+    ...argv.filter((a) => a !== "--no-enable" && a !== "--register-only"),
+  ]
+    .map((a) => (/[^\w@%+=:,./-]/.test(a) ? `'${a.replace(/'/g, "'\\''")}'` : a))
+    .join(" ");
 
 const config = fs.existsSync(CONFIG_PATH)
   ? JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"))
@@ -929,7 +950,7 @@ function recordRegistration(enabled) {
   );
 }
 
-if (has("--enable")) {
+if (ENABLE) {
   // Routed through the one resolver like every other write in this codebase.
   // CONFIG_PATH is server-derived and safe by inspection — but "safe because I
   // read it" is the property that decays when someone adds a second caller.
@@ -949,23 +970,30 @@ if (has("--enable")) {
     enabled = { status: 1, stderr: e.message };
   }
   if (enabled.status !== 0) {
+    // Registered, never "enabled": say what happened and the one command that finishes it.
     console.error(
       (enabled.stderr || "The settings could not be saved.").trim() +
-        "\nThe app was installed but could not be enabled. Resolve the settings error, then retry the same command with --force --enable.",
+        `\nRegistered but not turned on: ${m.id}'s files are in place, but studio.json's apps couldn't be saved, so Studio won't list it.` +
+        `\nResolve the settings error above, then finish with:\n  ${againCommand()}${has("--force") ? "" : " --force"}`,
     );
     recordRegistration(false);
     process.exit(1);
   }
   console.log(`  enabled   -> studio.json (${JSON.parse(enabled.stdout).apps} apps)`);
 }
-recordRegistration(has("--enable"));
+recordRegistration(ENABLE);
 
-// Installed without --enable and not in studio.json's apps: say so plainly, or the app looks installed and Studio never lists it.
+// Staged with the opt-out and not in studio.json's apps: say so plainly, or the app looks installed and Studio never lists it.
+// The finishing command keeps --force: the app is installed now, and a re-run without it stops at the already-installed guard.
 const enabledApps = Array.isArray(config.apps) ? config.apps : [];
-if (!has("--enable") && !enabledApps.includes(m.id)) {
+const staged = !ENABLE && !enabledApps.includes(m.id);
+if (staged) {
   console.log(
-    `\nNot enabled: ${m.id} isn't in studio.json's apps, so Studio won't list it. Run the same command again with --enable.`,
+    `\nNot enabled: ${m.id} isn't in studio.json's apps, so Studio won't list it. To turn it on, run the same command again without ${optOut}:\n  ${againCommand()}${has("--force") ? "" : " --force"}`,
   );
+  // A staged app isn't loaded by a running studio, so the activation lines below would be untrue for it.
+  console.log(`\nOK — registered, not turned on: the files are in place.\n`);
+  process.exit(0);
 }
 
 console.log(`\nOK — registered, not yet active until a studio loads it: the files are in place.`);

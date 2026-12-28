@@ -1,17 +1,17 @@
-// install-app says when an app it installed isn't enabled, and --help explains --enable. An install without --enable registers the app
-// (files in place, linked) but leaves it out of studio.json's apps, so Studio never lists it; the output has to say so, or the app looks
-// installed and the person hand-edits studio.json.
+// install-app turns an installed app on by default (as Core's `rig ui install-app` always does),
+// with an explicit opt-out to stage it (--no-enable, or --register-only). A staged app is registered (files in place, linked) but left out
+// of studio.json's apps, so Studio never lists it; the output has to say so, or the app looks installed and the person hand-edits studio.json.
+// An enable that fails says "registered but not turned on" with the command that finishes it, and never claims "enabled".
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
-const TOOL = new URL("../tools/install-app.mjs", import.meta.url).pathname;
-const SKILL = new URL("../skills/building-studio-apps/SKILL.md", import.meta.url).pathname;
-const NOTE =
-  "Not enabled: probe isn't in studio.json's apps, so Studio won't list it. Run the same command again with --enable.";
+const TOOL = fileURLToPath(new URL("../tools/install-app.mjs", import.meta.url));
+const SKILL = fileURLToPath(new URL("../skills/building-studio-apps/SKILL.md", import.meta.url));
 
 function tree(t, apps = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "install-app-enable-"));
@@ -55,17 +55,92 @@ const run = (x, ...flags) =>
     timeout: 60000,
   });
 
-test("installed without --enable and not in studio.json's apps: one plain line says it isn't enabled and how to enable it", (t) => {
-  const r = run(tree(t));
-  assert.equal(r.status, 0, r.stdout + r.stderr);
-  assert.ok(r.stdout.includes(NOTE), r.stdout);
-});
-
-test("installed with --enable: enabled, and no not-enabled line", (t) => {
-  const r = run(tree(t), "--enable");
+test("installed with no flag: turned on (in studio.json's apps), with no not-enabled line", (t) => {
+  const x = tree(t);
+  const r = run(x);
   assert.equal(r.status, 0, r.stdout + r.stderr);
   assert.match(r.stdout, /enabled\s+-> studio\.json/);
   assert.ok(!r.stdout.includes("Not enabled:"), r.stdout);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(x.studio, "studio.json"), "utf8")).apps, [
+    "probe",
+  ]);
+});
+
+test("--enable is still accepted and means the default", (t) => {
+  const r = run(tree(t), "--enable");
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /enabled\s+-> studio\.json/);
+});
+
+test("staged with --no-enable or --register-only: registered, not in studio.json's apps, and one plain line says how to turn it on", (t) => {
+  for (const flag of ["--no-enable", "--register-only"]) {
+    const x = tree(t);
+    const r = run(x, flag);
+    assert.equal(r.status, 0, r.stdout + r.stderr);
+    assert.ok(!/enabled\s+-> studio\.json/.test(r.stdout), r.stdout);
+    assert.deepEqual(
+      JSON.parse(fs.readFileSync(path.join(x.studio, "studio.json"), "utf8")).apps,
+      [],
+    );
+    assert.ok(
+      r.stdout.includes(
+        `Not enabled: probe isn't in studio.json's apps, so Studio won't list it. To turn it on, run the same command again without ${flag}:`,
+      ),
+      r.stdout,
+    );
+    // The finishing command: the same install, without the opt-out, with --force (the app is already there).
+    const line = r.stdout.split("\n").find((l) => l.startsWith("  OPENRIG_STUDIO_DIR="));
+    assert.ok(
+      line && !line.includes(flag) && line.endsWith(" --force") && line.includes(x.app),
+      r.stdout,
+    );
+    // A staged app isn't loaded by a running studio: no activation lines.
+    assert.doesNotMatch(r.stdout, /activates it/);
+    // The printed command is the recovery: run as printed, it turns the app on (a re-run without --force would stop at the
+    // already-installed guard).
+    const again = spawnSync("/bin/sh", ["-c", line.trim()], { encoding: "utf8", timeout: 60000 });
+    assert.equal(again.status, 0, again.stdout + again.stderr);
+    assert.match(again.stdout, /enabled\s+-> studio\.json/);
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(x.studio, "studio.json"), "utf8")).apps, [
+      "probe",
+    ]);
+  }
+});
+
+test("the printed command is needed as printed: a re-run without --force stops at the already-installed guard", (t) => {
+  const x = tree(t);
+  assert.equal(run(x, "--no-enable").status, 0);
+  const r = run(x);
+  assert.notEqual(r.status, 0, r.stdout + r.stderr);
+});
+
+test("--no-enable with --enable is refused before anything is installed", (t) => {
+  const x = tree(t);
+  const r = run(x, "--enable", "--no-enable");
+  assert.equal(r.status, 2);
+  assert.match(r.stderr, /--no-enable and --enable say opposite things/);
+  assert.ok(!fs.existsSync(path.join(x.studio, "apps", "apps", "probe")), "nothing copied");
+});
+
+test("an enable that fails: registered but not turned on, with the command that finishes it; never 'enabled'", (t) => {
+  // studio.json's apps isn't a list, so the settings helper refuses to change it ("apps is not a list; no field was changed").
+  const x = tree(t, "probe-was-here");
+  const r = run(x);
+  assert.equal(r.status, 1, r.stdout + r.stderr);
+  assert.ok(!/enabled\s+-> studio\.json/.test(r.stdout), r.stdout);
+  assert.match(r.stderr, /apps is not a list; no field was changed\./);
+  assert.match(
+    r.stderr,
+    /Registered but not turned on: probe's files are in place, but studio\.json's apps couldn't be saved, so Studio won't list it\./,
+  );
+  assert.match(
+    r.stderr,
+    /Resolve the settings error above, then finish with:\n  OPENRIG_STUDIO_DIR=\S+ node \S+install-app\.mjs \S+ --provider \S+ --force$/m,
+  );
+  assert.ok(
+    fs.existsSync(path.join(x.studio, "apps", "apps", "probe", "app.json")),
+    "the files are in place (appsRoot/apps/probe)",
+  );
 });
 
 test("an app already in studio.json's apps, updated with --force alone: no not-enabled line", (t) => {
@@ -77,7 +152,7 @@ test("an app already in studio.json's apps, updated with --force alone: no not-e
   assert.ok(!r.stdout.includes("Not enabled:"), r.stdout);
 });
 
-test("--help and -h print the usage, with --enable explained, and exit 0", () => {
+test("--help and -h print the usage, with the default and --no-enable explained, and exit 0", () => {
   for (const flag of ["--help", "-h"]) {
     const r = spawnSync(process.execPath, [TOOL, flag], { encoding: "utf8", timeout: 60000 });
     assert.equal(r.status, 0, `${flag}: ${r.stderr}`);
@@ -88,15 +163,19 @@ test("--help and -h print the usage, with --enable explained, and exit 0", () =>
     );
     assert.match(
       r.stdout,
-      /--enable\s+also add the app to studio\.json's apps, so Studio lists it/,
+      /The app is turned on: added to studio\.json's apps, so Studio lists it\./,
       flag,
     );
+    assert.match(r.stdout, /--no-enable\s+register it without turning it on/, flag);
+    assert.match(r.stdout, /--register-only says the same/, flag);
   }
 });
 
-test("the skill's re-run line keeps the app enabled: --force --enable", () => {
+test("the skill's install and re-run lines need no --enable", () => {
+  const skill = fs.readFileSync(SKILL, "utf8");
   assert.match(
-    fs.readFileSync(SKILL, "utf8"),
-    /install-app\.mjs <app-dir> --force --enable +# a later change to the same app/,
+    skill,
+    /install-app\.mjs <app-dir> \[--provider <provider-dir>\] --force +# a later change to the same app/,
   );
+  assert.doesNotMatch(skill, /install-app\.mjs[^\n]*--enable/);
 });
