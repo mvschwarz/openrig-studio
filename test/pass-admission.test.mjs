@@ -1157,3 +1157,123 @@ test("people: a stale intent never takes another key's completed add whose link 
     );
   }
 });
+
+test("people: a leftover intent never links a person someone else added later; only a recent one of this binder's counts", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const listed = [];
+  const bound = path.join(dir, "bound.json");
+  const run = async (args) =>
+    args[2] === "list"
+      ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+      : (listed.push(args[3]), "");
+  const rule = (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" });
+  let clock = 1_000_000_000_000;
+  // An intent left by a failed add (or a crash, or a failed clear), and later an operator adds sam by hand.
+  boundStore(bound).save({ pending: { "sam@a.test": "sam" }, at: clock });
+  listed.push("sam");
+  clock += 11 * 60_000;
+  const people = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    now: () => clock,
+  });
+  assert.equal(
+    await people.ensure({ email: "sam@a.test", access: "collaborator" }),
+    false,
+    "never on an id match alone",
+  );
+  assert.equal(people.personOf({ email: "sam@a.test" }), null);
+  assert.deepEqual(boundStore(bound).read().pending, {}, "the stale intent is cleared");
+  // An intent with no time (an older build's file) is never proof either.
+  fs.writeFileSync(bound, JSON.stringify({ people: {}, pending: { "sam@b.test": "sam" } }));
+  const old = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    now: () => clock,
+  });
+  assert.equal(await old.ensure({ email: "sam@b.test", access: "collaborator" }), false);
+  // This binder's own recent intent (its add landed, its link's save failed) still links, as before.
+  boundStore(bound).save({ pending: { "sam@c.test": "sam" }, at: clock - 60_000 });
+  const recent = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    now: () => clock,
+  });
+  assert.equal(await recent.ensure({ email: "sam@c.test", access: "collaborator" }), true);
+});
+
+test("people: a key's recent intent never links a person another key holds, by a preset link or a hand-saved one", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const run = async (args) =>
+    args[2] === "list" ? JSON.stringify({ humans: [{ entityId: "sam" }] }) : "";
+  const rule = (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" });
+  for (const how of ["preset", "saved"]) {
+    const bound = path.join(dir, `bound-${how}.json`);
+    const clock = 2_000_000_000_000;
+    boundStore(bound).save({ pending: { "sam@a.test": "sam" }, at: clock - 30_000 });
+    if (how === "saved") boundStore(bound).save({ people: { "sam@b.test": "sam" } });
+    const people = createPeople({
+      personOf: rule,
+      boundFile: bound,
+      run,
+      canAdd: () => true,
+      now: () => clock,
+      ...(how === "preset" ? { links: { "sam@b.test": "sam" } } : {}),
+    });
+    assert.equal(await people.ensure({ email: "sam@a.test", access: "collaborator" }), false, how);
+    assert.equal(people.personOf({ email: "sam@a.test" }), null, how);
+  }
+});
+
+test("people: an id another key's link names is never added again for a second key, even when the host doesn't list it", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const adds = [];
+  const run = async (args) =>
+    args[2] === "list" ? JSON.stringify({ humans: [] }) : (adds.push(args[3]), "");
+  const rule = (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" });
+  for (const how of ["preset", "saved"]) {
+    const bound = path.join(dir, `bound-${how}.json`);
+    if (how === "saved") boundStore(bound).save({ people: { "sam@b.test": "sam" } });
+    const people = createPeople({
+      personOf: rule,
+      boundFile: bound,
+      run,
+      canAdd: () => true,
+      ...(how === "preset" ? { links: { "sam@b.test": "sam" } } : {}),
+    });
+    assert.equal(await people.ensure({ email: "sam@a.test", access: "collaborator" }), false, how);
+    assert.equal(people.personOf({ email: "sam@a.test" }), null, how);
+  }
+  assert.deepEqual(adds, [], "nobody added");
+});
+
+test("people: a bound file that doesn't parse is never saved over, so a hand-made link isn't lost", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bound = path.join(dir, "bound.json");
+  const broken = '{ "people": { "sam@a.test": "sam", }';
+  fs.writeFileSync(bound, broken);
+  const run = async (args) => (args[2] === "list" ? JSON.stringify({ humans: [] }) : "");
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: "ada", displayName: "A" }),
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+  });
+  await people.ensure({ email: "ada@a.test", access: "collaborator" }).catch(() => false);
+  assert.equal(fs.readFileSync(bound, "utf8"), broken, "the file is as it was");
+  assert.throws(() => boundStore(bound).save({ people: { "x@a.test": "x" } }), /doesn't parse/);
+  // A missing file is fine: it's made.
+  const fresh = path.join(dir, "new.json");
+  boundStore(fresh).save({ people: { "x@a.test": "x" } });
+  assert.deepEqual(boundStore(fresh).read().people, { "x@a.test": "x" });
+});

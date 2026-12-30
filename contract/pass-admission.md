@@ -90,7 +90,7 @@ when the issuer says the session ended.
 
 ## People
 
-`createPeople({ personOf, links, boundFile, run, canAdd, addsPerDay, actor, log })`:
+`createPeople({ personOf, links, boundFile, run, canAdd, addsPerDay, actor, log, pendingMs })`:
 
 - `personOf(v) -> { key, id, displayName, principal? } | null` is the operator's rule: the key that names a person (an e-mail, a hash of
   the subject) and the id and name a new person gets. `id` follows the host's person-id rule.
@@ -104,8 +104,14 @@ when the issuer says the session ended.
   only an add that succeeded counts.
 - **An add whose link wasn't saved:** before it adds someone, the binder saves its intent (`pending` in the bound file, key to id), and
   only after the host's list showed that id absent. If the add lands but the link's save fails, a later `ensure`, after a restart too,
-  finds its own pending record and links them. If even the intent can't be saved, the add goes ahead and this process links them on
-  its next try (only that case doesn't survive a restart). A pending record is never taken as
-  proof about a person the host listed before it was written.
-- **Repairing one left unlinked by an older binder** (an add whose link failed before pending records existed): add the link to the bound
+  finds its own pending record and links them. A pending record is proof of this binder's own add only while it's recent: it carries
+  when it was written (`pendingAt`), and past `pendingMs` (default 10 minutes; a landed add is seen by a retry or two) it is ignored and
+  cleared, so one left by a failed add, a crash or a failed clear never links a person someone else adds later under that id. If even
+  the intent can't be saved (the bound file can't be written), nobody is added yet: the add is made on a later try, once the intent is
+  saved. A pending record is never taken as proof about a person the host listed before it was written, nor for a person another key
+  holds (a preset or saved link).
+- Before adding an id the host doesn't list, the binder checks that no other key's link (preset or saved) names it, so a person removed
+  from the host, or a preset link to an id the host doesn't list yet, is never added again for a second key.
+- **Repairing one left unlinked** (an add whose link failed before pending records existed, or one whose link's save failed and whose
+  intent was older than `pendingMs` by the next try, after the host was down that long: they act as no one, failing closed): add the link to the bound
   file by hand, `"people": { "<key>": "<person id>" }`, 0600, as the user the host runs as, then reload the page.
