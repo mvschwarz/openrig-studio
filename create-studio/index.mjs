@@ -207,15 +207,17 @@ function main() {
   // (A "../../../.." chain is technically correct and useless to read.)
   const relative = path.relative(process.cwd(), result.dest);
   const rel = !relative ? "." : relative.startsWith("..") ? result.dest : relative;
+  // A path in a command the reader copies is one shell word, quoted only when it needs it (a folder with a space).
+  const sh = (a) => (/[^\w@%+=:,./-]/.test(a) ? `'${a.replace(/'/g, "'\\''")}'` : a);
   if (opts.app) {
     process.stdout.write(
       `\ncreated ${rel}/  (an app, contract v${CONTRACT_VERSION})\n` +
         result.files.map((f) => `  ${f}\n`).join("") +
         `\nnext, with OpenRig running on this computer:\n` +
-        `  rig ui install-app ${rel}/app --provider ${rel}/provider\n` +
+        `  rig ui install-app ${sh(`${rel}/app`)} --provider ${sh(`${rel}/provider`)}\n` +
         `It shows in Studio's Apps within a few seconds, no restart. After a change, add it again with --replace.\n` +
         `On an OpenRig without that command (0.8.4 and earlier), the same step is:\n` +
-        `  OPENRIG_STUDIO_DIR=~/.openrig/studio node <sdk>/tools/install-app.mjs ${rel}/app --provider ${rel}/provider --enable\n` +
+        `  OPENRIG_STUDIO_DIR=~/.openrig/studio node <sdk>/tools/install-app.mjs ${sh(`${rel}/app`)} --provider ${sh(`${rel}/provider`)}\n` +
         `${rel}/README.md has the details.\n`,
     );
     return;
@@ -229,9 +231,9 @@ function main() {
       // of the tree. The scaffolder is the first artifact a new developer reads;
       // it should not teach the path the SDK exists to remove.
       `\nnext:\n` +
-      `  node <sdk>/app/serve-studio.mjs --surfaces ${rel}   then open http://127.0.0.1:8890/\n` +
+      `  node <sdk>/app/serve-studio.mjs --surfaces ${sh(rel)}   then open http://127.0.0.1:8890/\n` +
       `  or, to run providers and apps too:\n` +
-      `    OPENRIG_STUDIO_DIR=${rel} node <sdk>/tools/studio.mjs\n\n` +
+      `    OPENRIG_STUDIO_DIR=${sh(rel)} node <sdk>/tools/studio.mjs\n\n` +
       `It runs as-is — ${id}.html and surfaces.json are already wired.\n` +
       `Your surface stays in YOUR repo — nothing is copied into the studio package.\n` +
       `${rel}/README.md has the details and points at the contract docs.\n`,

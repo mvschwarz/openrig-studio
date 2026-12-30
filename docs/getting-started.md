@@ -139,10 +139,10 @@ with your app in `my-studio/`:
 
 ```sh
 cp -R my-studio/providers/studio-notes <appsRoot>/providers/
-OPENRIG_STUDIO_DIR=<your studio> node tools/install-app.mjs my-studio/apps/notes --enable
+OPENRIG_STUDIO_DIR=<your studio> node tools/install-app.mjs my-studio/apps/notes
 ```
 
-`--enable` adds the app to `studio.json`, and a running Studio picks it up within about a second, with no restart.
+The installer adds the app to `studio.json` (`--no-enable` stages it without that), and a running Studio picks it up within about a second, with no restart.
 `<your studio>/.runtime/extensions-status.json` says whether it started (`active`) or why it didn't (`failed`). Then
 open the app: installed is not the same as working. A restart is needed only when the SDK or the shipped apps
 themselves change.

@@ -483,3 +483,80 @@ test("removing an extension that replaced a shipped provider starts the shipped 
     JSON.stringify(health.children),
   );
 });
+
+// The installer turns apps on by default, so a broken app installed and turned on must not break the Studio around it,
+// neither live nor at the next boot. Its provider is unparseable, so it can never start. Live, activation refuses it and starts nothing;
+// at boot its provider is supervised alone, so when it can't stay up it is left stopped instead of stopping the Studio (supervise.test.mjs
+// has the give-up itself, without the real backoff's half a minute).
+test("a broken app the installer turns on by default is reported and left out; the Studio and its other apps keep working, live and after a restart", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-broken-enabled-")),
+    studio = path.join(root, "studio"),
+    apps = path.join(studio, "apps"),
+    src = path.join(root, "src");
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  app(apps, "base", "base");
+  const config = {
+    port: 0,
+    appsRoot: apps,
+    apps: ["base"],
+    roots: { project: path.join(root, "project") },
+  };
+  const s = boot(t, studio, config);
+  const base = await s.first("/api/base");
+
+  // The installer's default: no flag, so the app is turned on.
+  app(src, "wreck", "v1", { broken: true });
+  const r = spawnSync(
+    process.execPath,
+    [
+      path.join(SDK, "tools/install-app.mjs"),
+      path.join(src, "apps/wreck"),
+      "--provider",
+      path.join(src, "providers/wreck"),
+    ],
+    {
+      env: { ...process.env, OPENRIG_STUDIO_DIR: studio },
+      encoding: "utf8",
+    },
+  );
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  assert.match(r.stdout, /enabled\s+-> studio\.json/);
+  assert.ok(
+    JSON.parse(fs.readFileSync(path.join(studio, "studio.json"), "utf8")).apps.includes("wreck"),
+  );
+
+  // Live: reported failed for this install's marker, and nothing of it is served.
+  const report = await until(() => {
+    const a = activationReport(studio);
+    return a.state !== "not-reported" && a;
+  }).catch((e) => {
+    throw new Error(s.log() + "\n" + e.message);
+  });
+  assert.equal(report.state, "failed", JSON.stringify(report));
+  assert.match(report.error, /did not start listening/);
+  assert.equal((await s.read("/api/wreck")).status, 404);
+  // The Studio and the app that was already running are untouched.
+  assert.equal(s.child.exitCode, null, s.log());
+  assert.equal(JSON.parse((await s.read("/api/base")).body).pid, base.pid, "the base kept running");
+  assert.match((await s.read("/surfaces/base.html")).body, /base base/);
+
+  // The next boot, with the broken app still enabled: the Studio starts and serves the rest; the broken provider runs alone.
+  process.kill(-s.child.pid, "SIGKILL");
+  await wait(200);
+  const s2 = boot(t, studio, JSON.parse(fs.readFileSync(path.join(studio, "studio.json"), "utf8")));
+  assert.equal((await s2.first("/api/base")).version, "base");
+  await until(() => /studio: @example\/wreck exited/.test(s2.log())).catch((e) => {
+    throw new Error(s2.log() + "\n" + e.message);
+  });
+  assert.equal(s2.child.exitCode, null, s2.log());
+  assert.equal(
+    JSON.parse((await s2.read("/api/base")).body).version,
+    "base",
+    "the rest keeps answering while it fails",
+  );
+  assert.equal((await s2.read("/api/wreck")).status, 502, "its own verb says it's down");
+  const wreck = JSON.parse((await s2.read("/healthz")).body).children.find(
+    (c) => c.label === "@example/wreck",
+  );
+  assert.equal(wreck?.alone, true, "supervised alone: it can't stop the Studio");
+});
