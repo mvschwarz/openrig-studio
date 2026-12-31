@@ -15,9 +15,11 @@ import { ownCallback } from "./response-facade.mjs";
 //         emitter — the native request — which an expression-bodied arrow handed
 //         straight back to the handler as the return value (RETURN crossing).
 //
+// onClose follows the response lifetime: a completed request body is not the
+// end of an SSE response. The optional response keeps older adapter callers compatible.
 // `readBody` is injected rather than imported so this module has no side effects
 // and is unit-testable against a fake request.
-export function makeCtx(req, routed, readBody) {
+export function makeCtx(req, routed, readBody, response = req) {
   return {
     method: req.method,
     headers: req.headers,
@@ -26,7 +28,7 @@ export function makeCtx(req, routed, readBody) {
     rest: routed.rest,
     readBody: () => readBody(req),
     onClose(cb) {
-      req.on("close", ownCallback(cb));
+      response.once("close", ownCallback(cb));
       // Return nothing: `req.on` returns the native emitter, which must not cross
       // back to the handler.
       return undefined;

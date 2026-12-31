@@ -18,6 +18,7 @@
 
 import http from "node:http";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { openVocabMap, lookup, routeRequest } from "./verbs.mjs";
@@ -710,30 +711,56 @@ function manifestReport() {
 // The envelope is runtime-designed and declared field-by-field in
 // contract/runtime-api.md. generatedAt is stamped fresh on every read so a
 // consumer can tell a live response from a cached one.
-// Whether anyone is looking, for a provider that generates this state: the marker's time is fresh while a page holds the change
-// stream or something reads factory/state. The watcher skips its name, or every mark would signal every page.
+// Presence is an observation with a bounded lifetime, never an old touch
+// interpreted as zero. The provider treats an expired record as unknown.
 const WATCHED = ".watched";
-function markWatched(at) {
+const OBSERVED = ".factory-state-observed";
+let lastStateRead = null;
+let presenceError = false;
+function markWatched(read = false) {
   if (!MARK_WATCHED) return;
-  const f = path.join(FIXTURES, WATCHED);
+  if (read) lastStateRead = Date.now();
   try {
-    fs.writeFileSync(f, "");
-    if (at) fs.utimesSync(f, at, at);
+    fs.writeFileSync(
+      path.join(FIXTURES, WATCHED),
+      JSON.stringify({
+        version: 1,
+        checkedAt: Date.now(),
+        readers: sseClients.size,
+        lastReadAt: lastStateRead,
+      }),
+    );
+    presenceError = false;
   } catch (e) {
-    // A mark left old would stop the refresh with a page open. Without one the provider refreshes as before, so it goes.
-    if (e.code !== "ENOENT") console.error(`studio: cannot mark ${f}: ${e.message}`);
-    try {
-      fs.rmSync(f, { force: true });
-    } catch (stuck) {
-      console.error(`studio: the old mark stays, so the refresh may stop: ${stuck.message}`);
-    }
+    // No deletion is needed to fail open: even an unremovable record expires.
+    if (!presenceError)
+      console.error(
+        `studio: reader presence is unknown: ${e.message}; its last observation expires within 60 s`,
+      );
+    presenceError = true;
   }
+}
+function stateObservation(bytes) {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(FIXTURES, OBSERVED), "utf8"));
+    const at = Date.parse(m.collectedAt);
+    if (
+      Number.isFinite(at) &&
+      at <= Date.now() &&
+      m.sha256 === createHash("sha256").update(bytes).digest("hex")
+    )
+      return { stateCollectedAt: m.collectedAt, stateAgeMs: Date.now() - at };
+  } catch {
+    /* an older generator does not report collection time */
+  }
+  return { stateCollectedAt: null, stateAgeMs: null };
 }
 function factoryState() {
   const f = path.join(FIXTURES, "factory-state.json");
-  let d;
+  let d, bytes;
   try {
-    d = JSON.parse(fs.readFileSync(f, "utf8"));
+    bytes = fs.readFileSync(f, "utf8");
+    d = JSON.parse(bytes);
   } catch (e) {
     return {
       ok: false,
@@ -792,6 +819,7 @@ function factoryState() {
     ...(MODE === "demo" ? { fixture: "Example data" } : {}),
     rig: d.rig || null,
     generatedAt: new Date().toISOString(),
+    ...stateObservation(bytes),
     ...attachment,
     seats: Array.isArray(d.seats) ? d.seats : [],
     queue: Array.isArray(d.queue) ? d.queue : [],
@@ -878,7 +906,11 @@ function watchForChanges() {
   for (const target of targets) {
     try {
       const w = fs.watch(target.dir, { recursive: target.recursive }, (_ev, name) => {
-        if (name === WATCHED) return;
+        if (
+          target.dir === FIXTURES &&
+          (name === WATCHED || name === OBSERVED || name === OBSERVED + ".tmp")
+        )
+          return;
         target.onEvent(name);
         sseBroadcast();
       });
@@ -1676,7 +1708,7 @@ const API_ROUTES = [
   {
     verb: "/api/factory/state",
     handler: (ctx, res) => {
-      markWatched();
+      markWatched(true);
       sendJson(res, 200, factoryState());
     },
   },
@@ -1691,7 +1723,10 @@ const API_ROUTES = [
       res.write(`: connected\n\n`);
       sseClients.add(res);
       markWatched();
-      ctx.onClose(() => sseClients.delete(res));
+      ctx.onClose(() => {
+        sseClients.delete(res);
+        markWatched();
+      });
       return;
     },
   },
@@ -1804,6 +1839,7 @@ const handleRequest = async (req, res) => {
           req,
           { searchParams: m.searchParams, verb: row.verb, rest: m.rest },
           readBody,
+          res,
         );
         // A RESPONSE FACADE, not the raw `res`. Node's ServerResponse
         // back-references the request (`res.req`, the socket), so handing
@@ -1990,12 +2026,10 @@ const handleRequest = async (req, res) => {
 // next to the function it calls.
 watchForChanges();
 loadManifest();
-markWatched(new Date(0)); // at start nobody is looking
-setInterval(() => {
-  if (sseClients.size) markWatched();
-}, 10000).unref();
+markWatched(); // startup confirms zero readers
 setInterval(integrityCheck, 1000).unref?.();
 setInterval(() => {
+  markWatched();
   for (const res of sseClients) {
     try {
       res.write(`: heartbeat\n\n`);

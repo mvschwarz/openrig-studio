@@ -116,3 +116,24 @@ test("negative control: dropping the callback-wrapper is caught", () => {
     "the callback-args assertion cannot fail — it would not catch the leak",
   );
 });
+
+// Request completion is different from the end of a streaming response.
+test("onClose follows the response lifetime without exposing its native references", () => {
+  const req = fakeReq(),
+    res = new EventEmitter();
+  const ctx = makeCtx(req, routed, noBody, res);
+  let calls = 0,
+    seen;
+  assert.equal(
+    ctx.onClose(function (...args) {
+      calls++;
+      seen = [this, args];
+    }),
+    undefined,
+  );
+  req.emit("close", req);
+  assert.equal(calls, 0, "finishing a GET must not release its SSE subscription");
+  res.emit("close", res);
+  assert.equal(calls, 1);
+  assert.deepEqual(seen, [undefined, []]);
+});

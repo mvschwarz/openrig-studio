@@ -1,6 +1,7 @@
 // The runtime marks .watched while a page holds the change stream or the live state is read, and the front server lets a page's
-// request go when the page leaves. From the patch in issue #5609. Copyright 2026 mvschwarz. Licensed under the Apache License, Version 2.0.
+// request go when the page leaves. Copyright 2026 mvschwarz. Licensed under the Apache License, Version 2.0.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import http from "node:http";
@@ -49,9 +50,9 @@ const freePort = () =>
     });
   });
 
-test("the runtime marks a reader and an open page, and its own mark signals no page", async () => {
-  const dir = tmp();
-  const port = await freePort();
+test("the runtime observes reads and stream lifetime, renewing on the existing heartbeat without signalling its own metadata", async () => {
+  const dir = tmp(),
+    port = await freePort();
   const child = spawn(
     process.execPath,
     [
@@ -62,63 +63,49 @@ test("the runtime marks a reader and an open page, and its own mark signals no p
       dir,
       "--mark-watched",
     ],
-    {
-      stdio: ["ignore", "pipe", "pipe"],
-    },
+    { stdio: ["ignore", "pipe", "pipe"] },
   );
   let said = "";
   child.stdout.on("data", (b) => (said += b));
   child.stderr.on("data", (b) => (said += b));
-  const url = `http://127.0.0.1:${port}`;
-  const age = () => Date.now() - fs.statSync(path.join(dir, ".watched")).mtimeMs;
-  // A page reaches the runtime through the door, never directly.
-  const door = await listen(proxyTo(() => ({}))(port));
+  let door;
+  const presence = () => JSON.parse(fs.readFileSync(path.join(dir, ".watched"), "utf8"));
   let page;
   try {
     let up = false;
     for (let i = 0; i < 100 && !up; i++) {
-      up = await fetch(`${url}/surfaces.json`).then(
+      up = await fetch(`http://127.0.0.1:${port}/surfaces.json`).then(
         () => true,
         () => false,
       );
-      if (!up) await sleep(100);
+      if (!up) await sleep(50);
     }
-    assert.ok(up, `runtime did not start: ${said}`);
-    assert.ok(age() > 3_600_000, "at start nobody is looking");
-
-    await (await fetch(`${url}/api/factory/state`)).text();
-    assert.ok(age() < 5000, "a read marks");
-
-    // A mark that can't be written any more must not stay old: the provider would read that as nobody looking.
-    marker(dir, 3_600_000);
-    fs.chmodSync(path.join(dir, ".watched"), 0o400);
-    await (await fetch(`${url}/api/factory/state`)).text();
-    assert.ok(
-      !fs.existsSync(path.join(dir, ".watched")) || age() < 5000,
-      "a mark that can't be renewed stays old",
-    );
-
-    marker(dir, 3_600_000);
-    await sleep(500);
+    assert.ok(up, said);
+    door = await listen(proxyTo(() => ({}))(port));
+    assert.equal(presence().readers, 0);
+    assert.equal(presence().lastReadAt, null);
+    await (await fetch(`${door.url}/api/factory/state`)).text();
+    assert.ok(Date.now() - presence().lastReadAt < 5000);
     let seen = "";
     page = http.get(`${door.url}/api/events`, (res) => res.on("data", (b) => (seen += b)));
     page.on("error", () => {});
-    await sleep(1000);
-    assert.ok(age() < 5000, "an open page marks");
-    assert.doesNotMatch(seen, /data: change/, "the mark itself signals nothing");
-
-    marker(dir, 3_600_000);
-    await sleep(12_000);
-    assert.ok(age() < 11_000, "and the mark is renewed while the page stays open");
-
+    await sleep(500);
+    assert.equal(presence().readers, 1);
+    const initial = presence().checkedAt;
+    await sleep(26000);
+    assert.equal(presence().readers, 1, "a completed GET still owns its response stream");
+    assert.ok(presence().checkedAt > initial, "the existing heartbeat renews");
+    assert.doesNotMatch(seen, /data: change/, "presence renewals do not signal changes");
     page.destroy();
     await sleep(500);
-    marker(dir, 3_600_000);
-    await sleep(12_000);
-    assert.ok(age() > 3_000_000, "a closed page is not renewed");
+    assert.equal(
+      presence().readers,
+      0,
+      "disconnect crosses the door and releases the runtime subscriber",
+    );
   } finally {
     page?.destroy();
-    door.close();
+    door?.close();
     child.kill();
   }
 });
@@ -240,4 +227,92 @@ test("without --mark-watched (demo, a standalone run, configured fixtures) the r
 test("the front server asks the runtime for the mark only when a provider generates the state", () => {
   const src = fs.readFileSync(path.join(REPO, "tools/studio.mjs"), "utf8");
   assert.match(src, /\.\.\.\(stateClaimed \? \["--mark-watched"\] : \[\]\)/);
+});
+
+test("an unremovable old marker cannot leave a fresh zero claim", async () => {
+  const dir = tmp(),
+    port = await freePort();
+  marker(dir, 3600000);
+  const file = path.join(dir, ".watched");
+  fs.writeFileSync(
+    file,
+    JSON.stringify({ version: 1, checkedAt: Date.now() - 120000, readers: 0, lastReadAt: null }),
+  );
+  fs.chmodSync(file, 0o400);
+  fs.chmodSync(dir, 0o500);
+  const child = spawn(
+    process.execPath,
+    [
+      path.join(REPO, "app/serve-studio.mjs"),
+      "--port",
+      String(port),
+      "--fixtures",
+      dir,
+      "--mark-watched",
+    ],
+    { stdio: ["ignore", "ignore", "pipe"] },
+  );
+  let errors = "";
+  child.stderr.on("data", (b) => (errors += b));
+  try {
+    let up = false;
+    for (let i = 0; i < 100 && !up; i++) {
+      up = await fetch(`http://127.0.0.1:${port}/api/factory/state`).then(
+        (r) => r.ok,
+        () => false,
+      );
+      if (!up) await sleep(50);
+    }
+    assert.ok(up);
+    const p = JSON.parse(fs.readFileSync(file, "utf8"));
+    assert.ok(
+      Date.now() - p.checkedAt > 60000,
+      "failed writes leave expired evidence, never a renewed zero",
+    );
+    assert.match(errors, /presence.*unknown/i);
+  } finally {
+    child.kill();
+    fs.chmodSync(dir, 0o700);
+    fs.chmodSync(file, 0o600);
+  }
+});
+
+test("response time stays separate from verified collection age, including old and externally changed state", async () => {
+  const dir = tmp(),
+    port = await freePort();
+  const state = JSON.stringify({ rig: "fixture", attached: true, seats: [], queue: [] });
+  fs.writeFileSync(path.join(dir, "factory-state.json"), state);
+  const child = spawn(
+    process.execPath,
+    [path.join(REPO, "app/serve-studio.mjs"), "--port", String(port), "--fixtures", dir],
+    { stdio: "ignore" },
+  );
+  const read = async () => (await fetch(`http://127.0.0.1:${port}/api/factory/state`)).json();
+  try {
+    let data;
+    for (let i = 0; i < 100; i++) {
+      try {
+        data = await read();
+        break;
+      } catch {
+        await sleep(50);
+      }
+    }
+    assert.equal(data.stateCollectedAt, null);
+    assert.equal(data.stateAgeMs, null);
+    const collectedAt = new Date(Date.now() - 120000).toISOString();
+    fs.writeFileSync(
+      path.join(dir, ".factory-state-observed"),
+      JSON.stringify({ collectedAt, sha256: createHash("sha256").update(state).digest("hex") }),
+    );
+    data = await read();
+    assert.equal(data.stateCollectedAt, collectedAt);
+    assert.ok(data.stateAgeMs >= 120000 && data.stateAgeMs < 125000);
+    assert.ok(Date.now() - Date.parse(data.generatedAt) < 5000);
+    fs.writeFileSync(path.join(dir, "factory-state.json"), state + " ");
+    data = await read();
+    assert.equal(data.stateAgeMs, null, "metadata for different bytes is unknown");
+  } finally {
+    child.kill();
+  }
 });
