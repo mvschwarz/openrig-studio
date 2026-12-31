@@ -266,7 +266,7 @@
     const collectionLabel = (state) => {
       const at = Date.parse(state.stateCollectedAt || '');
       return Number.isFinite(at) && Number.isFinite(state.stateAgeMs)
-        ? `Rig state · collected ${new Date(at).toLocaleTimeString()} · ${Math.floor(Math.max(0, state.stateAgeMs) / 1000)} s ago`
+        ? `Rig state · collected ${new Date(at).toLocaleString()} · ${Math.floor(Math.max(0, state.stateAgeMs) / 1000)} s old when read`
         : 'Rig state · collection time unknown';
     };
     function render(state) {
