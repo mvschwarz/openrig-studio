@@ -151,11 +151,18 @@ collection when the provider reports it for these exact state bytes. Both are
 
 A provider-backed runtime can opt into `--mark-watched`. It writes `.watched`
 in its state folder as `{version:1, checkedAt:<epoch ms>, readers:<open SSE
-count>, lastReadAt:<epoch ms or null>}` on startup, stream connect/disconnect,
-state GET, and the existing 25-second SSE heartbeat. Only a valid observation
-less than 60 seconds old, with zero streams and no state read in the last
-30 seconds, permits collection to pause. The provider always collects once at
-startup, checks presence on its existing timer, and resumes within one second
+count or null>, lastReadAt:<epoch ms or null>}` on startup, stream connect/disconnect,
+state GET, and the existing 25-second SSE heartbeat. `readers:null` means unknown:
+for 30 seconds after startup or losing the last stream, the runtime cannot
+establish that a page left. Collection continues during this reconnect grace;
+`lastReadAt` still changes only on an actual state GET. With no return, the
+existing heartbeat confirms zero after 30–55 seconds of quiet. A reconnect
+restores the positive stream count immediately. A background page delayed
+beyond that bounded grace may pause collection until its next GET or stream.
+Only a valid observation less than 60 seconds old, with confirmed zero streams
+and no state read in the last 30 seconds, permits collection to pause. The
+provider always collects once at startup, checks presence on its existing timer,
+and resumes within one second
 of a return while idle (plus collection time). Non-SSE consumers continue to
 count through state GETs; consumers needing continuous updates hold the stream
 or read at least every 30 seconds.

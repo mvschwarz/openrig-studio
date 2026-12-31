@@ -51,18 +51,11 @@ const freePort = () =>
   });
 
 test("the runtime observes reads and stream lifetime, renewing on the existing heartbeat without signalling its own metadata", async () => {
-  const dir = tmp(),
-    port = await freePort();
+  const dir = tmp();
+  let port;
   const child = spawn(
     process.execPath,
-    [
-      path.join(REPO, "app/serve-studio.mjs"),
-      "--port",
-      String(port),
-      "--fixtures",
-      dir,
-      "--mark-watched",
-    ],
+    [path.join(REPO, "app/serve-studio.mjs"), "--port", "0", "--fixtures", dir, "--mark-watched"],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
   let said = "";
@@ -74,15 +67,17 @@ test("the runtime observes reads and stream lifetime, renewing on the existing h
   try {
     let up = false;
     for (let i = 0; i < 100 && !up; i++) {
-      up = await fetch(`http://127.0.0.1:${port}/surfaces.json`).then(
-        () => true,
-        () => false,
-      );
+      port = /runtime: http:\/\/127\.0\.0\.1:(\d+)\//.exec(said)?.[1];
+      if (port)
+        up = await fetch(`http://127.0.0.1:${port}/surfaces.json`).then(
+          () => true,
+          () => false,
+        );
       if (!up) await sleep(50);
     }
     assert.ok(up, said);
     door = await listen(proxyTo(() => ({}))(port));
-    assert.equal(presence().readers, 0);
+    assert.ok(presence().readers === null || presence().readers === 0);
     assert.equal(presence().lastReadAt, null);
     await (await fetch(`${door.url}/api/factory/state`)).text();
     assert.ok(Date.now() - presence().lastReadAt < 5000);
@@ -92,20 +87,69 @@ test("the runtime observes reads and stream lifetime, renewing on the existing h
     await sleep(500);
     assert.equal(presence().readers, 1);
     const initial = presence().checkedAt;
-    await sleep(26000);
+    await sleep(31000);
     assert.equal(presence().readers, 1, "a completed GET still owns its response stream");
     assert.ok(presence().checkedAt > initial, "the existing heartbeat renews");
     assert.doesNotMatch(seen, /data: change/, "presence renewals do not signal changes");
+    const readAt = presence().lastReadAt;
+    assert.ok(Date.now() - readAt > 30000, "unchanged state has no recent GET");
     page.destroy();
     await sleep(500);
-    assert.equal(
-      presence().readers,
-      0,
-      "disconnect crosses the door and releases the runtime subscriber",
-    );
+    assert.equal(presence().readers, null, "a dropped last stream is unknown during reconnect");
+    assert.equal(presence().lastReadAt, readAt, "disconnect must not invent a GET");
+    page = http.get(`${door.url}/api/events`, (res) => res.resume());
+    page.on("error", () => {});
+    await sleep(500);
+    assert.equal(presence().readers, 1, "reconnect restores the actual stream count");
+    assert.equal(presence().lastReadAt, readAt);
+    page.destroy();
+    await sleep(500);
+    assert.equal(presence().readers, null, "the next loss starts its own grace");
+    await sleep(55000);
+    assert.equal(presence().readers, 0, "an unattended runtime settles to zero on its heartbeat");
+    assert.equal(presence().lastReadAt, readAt);
   } finally {
     page?.destroy();
     door?.close();
+    child.kill();
+  }
+});
+
+test("restart replaces an old zero with unknown presence before readers reconnect, then unattended startup settles", async () => {
+  const dir = tmp();
+  let port;
+  const readAt = Date.now() - 120000;
+  fs.writeFileSync(
+    path.join(dir, ".watched"),
+    JSON.stringify({ version: 1, checkedAt: Date.now(), readers: 0, lastReadAt: readAt }),
+  );
+  const child = spawn(
+    process.execPath,
+    [path.join(REPO, "app/serve-studio.mjs"), "--port", "0", "--fixtures", dir, "--mark-watched"],
+    { stdio: ["ignore", "pipe", "pipe"] },
+  );
+  let said = "";
+  child.stdout.on("data", (b) => (said += b));
+  child.stderr.on("data", (b) => (said += b));
+  try {
+    let up = false;
+    for (let i = 0; i < 100 && !up; i++) {
+      port = /runtime: http:\/\/127\.0\.0\.1:(\d+)\//.exec(said)?.[1];
+      if (port)
+        up = await fetch(`http://127.0.0.1:${port}/surfaces.json`).then(
+          () => true,
+          () => false,
+        );
+      if (!up) await sleep(50);
+    }
+    assert.ok(up, said);
+    const presence = () => JSON.parse(fs.readFileSync(path.join(dir, ".watched"), "utf8"));
+    assert.equal(presence().readers, null, "startup cannot confirm that old readers left");
+    assert.equal(presence().lastReadAt, null, "startup does not invent or carry a state GET");
+    await sleep(51000);
+    assert.equal(presence().readers, 0, "no reader arrived within the quiet grace");
+    assert.equal(presence().lastReadAt, null);
+  } finally {
     child.kill();
   }
 });
@@ -170,7 +214,7 @@ test("a child that drops mid-answer takes the page's stream with it", async () =
   }
 });
 
-// Only an open stream, or a read inside the last 30 s, counts as looking. So a shipped page that shows the live state has to hold
+// After startup/reconnect grace, an open stream or a GET inside the last 30 s counts as looking. A shipped live page must hold
 // the stream: a page that read it once would keep what the last page left behind.
 const pageFiles = (dir) =>
   fs

@@ -715,18 +715,23 @@ function manifestReport() {
 // interpreted as zero. The provider treats an expired record as unknown.
 const WATCHED = ".watched";
 const OBSERVED = ".factory-state-observed";
+const RECONNECT_FOR = 30000;
+let presenceUnknownUntil = Date.now() + RECONNECT_FOR;
 let lastStateRead = null;
 let presenceError = false;
 function markWatched(read = false) {
   if (!MARK_WATCHED) return;
-  if (read) lastStateRead = Date.now();
+  const now = Date.now();
+  if (read) lastStateRead = now;
   try {
     fs.writeFileSync(
       path.join(FIXTURES, WATCHED),
       JSON.stringify({
         version: 1,
-        checkedAt: Date.now(),
-        readers: sseClients.size,
+        checkedAt: now,
+        // Losing a transport does not establish that the page left. Unknown
+        // presence keeps collection running during startup and reconnection.
+        readers: sseClients.size || (now < presenceUnknownUntil ? null : 0),
         lastReadAt: lastStateRead,
       }),
     );
@@ -1725,6 +1730,7 @@ const API_ROUTES = [
       markWatched();
       ctx.onClose(() => {
         sseClients.delete(res);
+        if (sseClients.size === 0) presenceUnknownUntil = Date.now() + RECONNECT_FOR;
         markWatched();
       });
       return;
@@ -2026,7 +2032,7 @@ const handleRequest = async (req, res) => {
 // next to the function it calls.
 watchForChanges();
 loadManifest();
-markWatched(); // startup confirms zero readers
+markWatched(); // startup leaves time for existing pages to reconnect
 setInterval(integrityCheck, 1000).unref?.();
 setInterval(() => {
   markWatched();
