@@ -109,6 +109,55 @@ test("more than five exits inside five minutes stops the whole box (for launchd)
   assert.deepEqual(g.gaveUp, []);
 });
 
+// Install turns apps on by default, so a broken app must never take the studio around it down.
+test("an app's own process that can't stay up (meta.alone) is left stopped and reported; the studio and its other children keep running", () => {
+  const h = harness();
+  h.sup.start(
+    "@example/wreck",
+    "node",
+    ["wreck"],
+    {},
+    { kind: "provider", port: 9400, alone: true },
+  );
+  h.sup.start("runtime", "node", ["rt"]);
+  const wreck = () => h.spawned.filter((s) => s.args[0] === "wreck").at(-1).c;
+  for (let i = 0; i < 5; i++) {
+    wreck().emit("exit", 1, null);
+    h.fire();
+    h.advance(10000);
+  }
+  wreck().emit("exit", 1, null);
+  assert.deepEqual(h.gaveUp, [], "the studio isn't stopped");
+  assert.equal(h.timers.length, 0, "no further restart of the app's provider");
+  assert.deepEqual(
+    h.spawned.find((s) => s.args[0] === "rt").c.killed,
+    [],
+    "the runtime keeps running",
+  );
+  assert.ok(
+    h.logs.some(
+      (l) =>
+        l ===
+        "studio: @example/wreck exited 6 times in 5 min; left stopped, and the rest of the studio keeps running",
+    ),
+    h.logs.join("\n"),
+  );
+  const w = h.sup.health().find((x) => x.label === "@example/wreck");
+  assert.equal(w.up, false);
+  assert.equal(typeof w.gave_up, "string");
+  // A reinstall starts it again with a fresh count: one exit is a restart, not a give-up.
+  h.sup.start(
+    "@example/wreck",
+    "node",
+    ["wreck"],
+    {},
+    { kind: "provider", port: 9400, alone: true },
+  );
+  assert.equal(h.sup.health().find((x) => x.label === "@example/wreck").gave_up, undefined);
+  wreck().emit("exit", 1, null);
+  assert.equal(h.timers.length, 1, "restarted after a backoff");
+});
+
 test("a deliberate stop restarts nothing and logs no false failure", () => {
   const h = harness();
   h.sup.start("p", "node", ["a"]);

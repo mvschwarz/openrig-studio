@@ -17,8 +17,11 @@
 // INSTALLED apps into a running rail. This is the layer above it — acquiring an
 // app so there is something to compose.
 //
-//   OPENRIG_STUDIO_DIR=<studio> node tools/install-app.mjs <source-dir> [--provider <provider-dir>] [--enable] [--force] [--allow-outside-imports]
+//   OPENRIG_STUDIO_DIR=<studio> node tools/install-app.mjs <source-dir> [--provider <provider-dir>] [--no-enable] [--force] [--allow-outside-imports]
 //   OPENRIG_STUDIO_DIR=<studio> node tools/install-app.mjs --check <app-id>
+//
+// An installed app is turned on (added to studio.json's apps) unless --no-enable (or --register-only) stages it,
+// as Core's `rig ui install-app` always does: an app an agent builds or adds for its person is meant to be seen.
 //
 // On a RELEASE-MANAGED workspace (tools/studio-release.mjs installed it), appsRoot
 // is a generated code generation. The workspace's own code never goes there: the app (and its
@@ -47,6 +50,22 @@ import {
 } from "../lib/releases/workspace.mjs";
 import { studioRoot } from "./studio-root.mjs";
 
+const USAGE = `usage: OPENRIG_STUDIO_DIR=<studio> node install-app.mjs <source-dir> [--provider <provider-dir>] [--no-enable] [--force] [--allow-outside-imports]
+       OPENRIG_STUDIO_DIR=<studio> node install-app.mjs --check <app-id>
+
+  The app is turned on: added to studio.json's apps, so Studio lists it.
+  --no-enable              register it without turning it on (its files in place and linked, not listed), to stage it.
+                           --register-only says the same. Either wins over --enable.
+  --provider <dir>         the app's own provider folder, installed with it.
+  --force                  replace an app that's already installed.
+  --allow-outside-imports  install a provider that imports files from outside its own folder.
+  --check <app-id>         audit an installed app; changes nothing.`;
+// Before anything else (even before finding the Studio), so --help works from any folder.
+if (process.argv.slice(2).some((a) => a === "--help" || a === "-h")) {
+  console.log(USAGE);
+  process.exit(0);
+}
+
 // The studio directory is given, not assumed — this tool ships with the SDK
 // and installs into whatever studio you point it at. Never into a release, and
 // never the current folder by default (studio-root.mjs).
@@ -65,6 +84,23 @@ const valueOf = (f) => {
   return i >= 0 ? argv[i + 1] : undefined;
 };
 const positional = argv.filter((a, i) => !a.startsWith("--") && argv[i - 1] !== "--provider");
+// On unless staged, as `rig ui install-app` does. --enable is still accepted, and means the default; given with --no-enable (or
+// --register-only), the opt-out wins.
+const optOut = ["--no-enable", "--register-only"].find((f) => has(f)) ?? "";
+const ENABLE = !optOut;
+// One shell word, quoted only when it needs it.
+const shellWord = (a) => (/[^\w@%+=:,./-]/.test(a) ? `'${a.replace(/'/g, "'\\''")}'` : a);
+// The same command without the opt-out: what finishes turning it on. The Studio folder is quoted as the assignment's value, never the whole
+// assignment: a quoted "NAME=value" is a command name to the shell, so a folder with a space would stop it.
+const againCommand = () =>
+  [
+    `OPENRIG_STUDIO_DIR=${shellWord(STUDIO)}`,
+    ...[
+      "node",
+      process.argv[1],
+      ...argv.filter((a) => a !== "--no-enable" && a !== "--register-only"),
+    ].map(shellWord),
+  ].join(" ");
 
 const config = fs.existsSync(CONFIG_PATH)
   ? JSON.parse(fs.readFileSync(CONFIG_PATH, "utf8"))
@@ -774,7 +810,7 @@ function copyTree(from, to) {
 const checkOnly = has("--check");
 const source = positional[0];
 if (!source) {
-  console.error("usage: install-app.mjs <source-dir> [--enable] | --check <app-id>");
+  console.error(USAGE);
   process.exit(2);
 }
 
@@ -914,7 +950,7 @@ function recordRegistration(enabled) {
   );
 }
 
-if (has("--enable")) {
+if (ENABLE) {
   // Routed through the one resolver like every other write in this codebase.
   // CONFIG_PATH is server-derived and safe by inspection — but "safe because I
   // read it" is the property that decays when someone adds a second caller.
@@ -934,23 +970,42 @@ if (has("--enable")) {
     enabled = { status: 1, stderr: e.message };
   }
   if (enabled.status !== 0) {
+    // Installed, not enabled (the words Core reads as a partial add): say what happened and the one command that finishes it.
     console.error(
       (enabled.stderr || "The settings could not be saved.").trim() +
-        "\nThe app was installed but could not be enabled. Resolve the settings error, then retry the same command with --force --enable.",
+        `\nThe app was installed but could not be enabled: ${m.id}'s files are in place, and studio.json's apps couldn't be saved.` +
+        `\nResolve the settings error above, then finish with:\n  ${againCommand()}${has("--force") ? "" : " --force"}`,
     );
     recordRegistration(false);
     process.exit(1);
   }
   console.log(`  enabled   -> studio.json (${JSON.parse(enabled.stdout).apps} apps)`);
 }
-recordRegistration(has("--enable"));
+recordRegistration(ENABLE);
 
-console.log(
-  `\nOK — registered, not yet active until a studio loads it: the files are in place.`,
-);
+// Staged with the opt-out and not in studio.json's apps: say so plainly, or the app looks installed and Studio never lists it.
+// The finishing command keeps --force: the app is installed now, and a re-run without it stops at the already-installed guard.
+const enabledApps = Array.isArray(config.apps) ? config.apps : [];
+const staged = !ENABLE && !enabledApps.includes(m.id);
+if (staged) {
+  console.log(
+    `\nNot enabled: ${m.id} isn't in studio.json's apps, so Studio won't list it. To turn it on, run the same command again without ${optOut}:\n  ${againCommand()}${has("--force") ? "" : " --force"}`,
+  );
+  // A staged app isn't loaded by a running studio, so the activation lines below would be untrue for it.
+  console.log(`\nOK — registered, not turned on: the files are in place.\n`);
+  process.exit(0);
+}
+
+console.log(`\nOK — registered, not yet active until a studio loads it: the files are in place.`);
 // A running studio's runtime (release-managed or plain) watches .studio-release/extensions.json and activates the new marker within about a
 // second, with no restart; it reports the outcome for that marker in .runtime/extensions-status.json (active, or failed with its reason).
-console.log(`  A running studio activates it within about a second, with no restart. Its report: ${path.join(STUDIO, ".runtime", "extensions-status.json")}`);
-console.log(`  ("active", or "failed" with the reason). With no studio running, it loads at the next start.`);
-console.log(`  Then VERIFY BY EFFECT: the surface loads, its verbs answer, and its declared byte routes stream.`);
+console.log(
+  `  A running studio activates it within about a second, with no restart. Its report: ${path.join(STUDIO, ".runtime", "extensions-status.json")}`,
+);
+console.log(
+  `  ("active", or "failed" with the reason). With no studio running, it loads at the next start.`,
+);
+console.log(
+  `  Then VERIFY BY EFFECT: the surface loads, its verbs answer, and its declared byte routes stream.`,
+);
 console.log(`  "installed" is not "working" — open it.\n`);

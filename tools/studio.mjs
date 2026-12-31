@@ -854,9 +854,11 @@ for (const [pkg, spec] of rail.providerRuns) {
   }
   const env = {};
   for (const [k, v] of Object.entries(spec.run.env ?? {})) env[k] = resolveArgs([v], pkg)[0];
+  // alone: an app's provider that can't stay up is left stopped, never the whole studio (tools/supervise.mjs).
   spawnChild(pkg, entry, resolveArgs(spec.run.args, pkg), env, {
     kind: "provider",
     port: providerPorts.get(pkg),
+    alone: true,
   });
   for (const s of spec.serves ?? []) serves.set(s, providerPorts.get(pkg));
   // Two providers claiming one verb used to be last-wins with no signal, so
@@ -884,7 +886,10 @@ for (const [pkg, spec] of rail.providerRuns) {
     }
     const cEnv = {};
     for (const [k, v] of Object.entries(c.env ?? {})) cEnv[k] = resolveArgs([v], pkg)[0];
-    spawnChild(`${pkg}:${c.label ?? c.entry}`, cEntry, resolveArgs(c.args, pkg), cEnv);
+    spawnChild(`${pkg}:${c.label ?? c.entry}`, cEntry, resolveArgs(c.args, pkg), cEnv, {
+      kind: "companion",
+      alone: true,
+    });
     console.log(`  companion: ${pkg} — ${c.label ?? c.entry}`);
   }
 }
@@ -1089,6 +1094,7 @@ const extensionRefresh = refreshExtensions({
   verbs,
   start: spawnChild,
   retire: (label) => supervisor.remove(label),
+  stopped: (label) => supervisor.health().some((h) => h.label === label && Boolean(h.gave_up)),
   seed: seedDeclaredRoots,
   writeManifest,
 });

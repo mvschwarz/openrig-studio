@@ -6,7 +6,9 @@ import globals from "globals";
 import prettier from "eslint-config-prettier";
 
 export default [
-  { ignores: ["**/node_modules/", "**/.runtime/"] },
+  // create-studio's templates are scaffolds with {{...}} placeholders, not JavaScript until they're filled. The scaffold test fills
+  // them and runs the result (create-studio/test), which is what checks them.
+  { ignores: ["**/node_modules/", "**/.runtime/", "create-studio/templates/"] },
   js.configs.recommended,
   {
     files: ["**/*.mjs", "**/*.js"],

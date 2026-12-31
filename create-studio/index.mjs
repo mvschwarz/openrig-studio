@@ -154,43 +154,45 @@ function main() {
   // that safe. See lib/render.mjs for why escaping code spans would be wrong.
   assertMarkdownSafe({ ID: id, LABEL: label });
 
-  const files = opts.app ? appFiles({ id, label, glyph: opts.glyph, hint, read }) : {
-    // HTML context: escape every interpolated value. The one JS-string context
-    // (`const TARGET_CONTRACT = ...`) takes a JSON-encoded *_JS token instead —
-    // HTML-escaping there would emit a literal &quot; into executable code.
-    // RUNNABLE ON FIRST RUN. This used to emit `surface.html` plus a bare row
-    // and ask the developer to rename the file and hand-assemble a
-    // surfaces.json. Two manual steps between "scaffolded" and "works" is two
-    // places to get it wrong, on the first artifact a new developer ever sees.
-    // The row is still emitted, because README.md explains its shape and a
-    // reader should be able to see the thing being explained.
-    [`${id}.html`]: render(
-      read("surface.html"),
-      { ...vars, CONTRACT_VERSION_JS: toJsLiteral(CONTRACT_VERSION), ID_JS: toJsLiteral(id) },
-      (value, key) => (key.endsWith("_JS") ? value : escapeHtml(value)),
-    ),
-    "surfaces.json": JSON.stringify({ surfaces: [JSON.parse(rowJson)] }, null, 2) + "\n",
-    "studio.json":
-      JSON.stringify(
-        {
-          _note: "Boot with: OPENRIG_STUDIO_DIR=. node <sdk>/tools/studio.mjs",
-          port: 8890,
-          apps: [],
-          appsRoot: "./apps",
-        },
-        null,
-        2,
-      ) + "\n",
-    "surfaces.row.json": rowJson,
-    // `.runtime/` is composed at boot and MUST NOT be committed. It is rebuilt
-    // every start, and it carries live box state — the seat roster among it,
-    // which on a machine running rigs is every seat on that machine. A studio
-    // scaffolded without this ignore hands the developer a file full of real
-    // identities the first time they run `git add -A`. The composer's design
-    // has always called this directory gitignored; nothing was emitting it.
-    ".gitignore": ".runtime/\n",
-    "README.md": render(read("README.md"), { ...vars, ROW_INLINE: rowInline }),
-  };
+  const files = opts.app
+    ? appFiles({ id, label, glyph: opts.glyph, hint, read })
+    : {
+        // HTML context: escape every interpolated value. The one JS-string context
+        // (`const TARGET_CONTRACT = ...`) takes a JSON-encoded *_JS token instead —
+        // HTML-escaping there would emit a literal &quot; into executable code.
+        // RUNNABLE ON FIRST RUN. This used to emit `surface.html` plus a bare row
+        // and ask the developer to rename the file and hand-assemble a
+        // surfaces.json. Two manual steps between "scaffolded" and "works" is two
+        // places to get it wrong, on the first artifact a new developer ever sees.
+        // The row is still emitted, because README.md explains its shape and a
+        // reader should be able to see the thing being explained.
+        [`${id}.html`]: render(
+          read("surface.html"),
+          { ...vars, CONTRACT_VERSION_JS: toJsLiteral(CONTRACT_VERSION), ID_JS: toJsLiteral(id) },
+          (value, key) => (key.endsWith("_JS") ? value : escapeHtml(value)),
+        ),
+        "surfaces.json": JSON.stringify({ surfaces: [JSON.parse(rowJson)] }, null, 2) + "\n",
+        "studio.json":
+          JSON.stringify(
+            {
+              _note: "Boot with: OPENRIG_STUDIO_DIR=. node <sdk>/tools/studio.mjs",
+              port: 8890,
+              apps: [],
+              appsRoot: "./apps",
+            },
+            null,
+            2,
+          ) + "\n",
+        "surfaces.row.json": rowJson,
+        // `.runtime/` is composed at boot and MUST NOT be committed. It is rebuilt
+        // every start, and it carries live box state — the seat roster among it,
+        // which on a machine running rigs is every seat on that machine. A studio
+        // scaffolded without this ignore hands the developer a file full of real
+        // identities the first time they run `git add -A`. The composer's design
+        // has always called this directory gitignored; nothing was emitting it.
+        ".gitignore": ".runtime/\n",
+        "README.md": render(read("README.md"), { ...vars, ROW_INLINE: rowInline }),
+      };
 
   // ---- emit: stage, then one atomic rename --------------------------------
   let result;
@@ -205,15 +207,17 @@ function main() {
   // (A "../../../.." chain is technically correct and useless to read.)
   const relative = path.relative(process.cwd(), result.dest);
   const rel = !relative ? "." : relative.startsWith("..") ? result.dest : relative;
+  // A path in a command the reader copies is one shell word, quoted only when it needs it (a folder with a space).
+  const sh = (a) => (/[^\w@%+=:,./-]/.test(a) ? `'${a.replace(/'/g, "'\\''")}'` : a);
   if (opts.app) {
     process.stdout.write(
       `\ncreated ${rel}/  (an app, contract v${CONTRACT_VERSION})\n` +
         result.files.map((f) => `  ${f}\n`).join("") +
         `\nnext, with OpenRig running on this computer:\n` +
-        `  rig ui install-app ${rel}/app --provider ${rel}/provider\n` +
+        `  rig ui install-app ${sh(`${rel}/app`)} --provider ${sh(`${rel}/provider`)}\n` +
         `It shows in Studio's Apps within a few seconds, no restart. After a change, add it again with --replace.\n` +
         `On an OpenRig without that command (0.8.4 and earlier), the same step is:\n` +
-        `  OPENRIG_STUDIO_DIR=~/.openrig/studio node <sdk>/tools/install-app.mjs ${rel}/app --provider ${rel}/provider --enable\n` +
+        `  OPENRIG_STUDIO_DIR=~/.openrig/studio node <sdk>/tools/install-app.mjs ${sh(`${rel}/app`)} --provider ${sh(`${rel}/provider`)}\n` +
         `${rel}/README.md has the details.\n`,
     );
     return;
@@ -227,9 +231,9 @@ function main() {
       // of the tree. The scaffolder is the first artifact a new developer reads;
       // it should not teach the path the SDK exists to remove.
       `\nnext:\n` +
-      `  node <sdk>/app/serve-studio.mjs --surfaces ${rel}   then open http://127.0.0.1:8890/\n` +
+      `  node <sdk>/app/serve-studio.mjs --surfaces ${sh(rel)}   then open http://127.0.0.1:8890/\n` +
       `  or, to run providers and apps too:\n` +
-      `    OPENRIG_STUDIO_DIR=${rel} node <sdk>/tools/studio.mjs\n\n` +
+      `    OPENRIG_STUDIO_DIR=${sh(rel)} node <sdk>/tools/studio.mjs\n\n` +
       `It runs as-is — ${id}.html and surfaces.json are already wired.\n` +
       `Your surface stays in YOUR repo — nothing is copied into the studio package.\n` +
       `${rel}/README.md has the details and points at the contract docs.\n`,
