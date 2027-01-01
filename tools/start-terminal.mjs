@@ -55,6 +55,9 @@ const child = spawn(
     "/" + (mode === "shell" ? "terminal" : "team"),
     "-W",
     ...TTYD_QUIET,
+    // The team terminal: no "Leave site?" when the page goes (the session stays, and a cancelled prompt would keep a shared session at
+    // this page's smaller size). The shell keeps ttyd's prompt: leaving its page ends the shell and what runs in it.
+    ...(mode === "shell" ? [] : ["-t", "disableLeaveAlert=true"]),
     ...command,
   ],
   { stdio: ["inherit", "inherit", "pipe"] },

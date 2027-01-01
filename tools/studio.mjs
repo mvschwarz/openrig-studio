@@ -948,6 +948,9 @@ if (seatSock) {
       // Errors only, and libwebsockets' plugin warnings left out (tools/ttyd-log.mjs): ttyd's default notices (a dozen
       // at start, one per page load) would fill the boot log.
       ...TTYD_QUIET,
+      // No "Leave site?" when a seat's terminal page goes (the seat keeps running).
+      "-t",
+      "disableLeaveAlert=true",
       // Typography and palette ported rather than guessed. These were tuned
       // against real agent output over a week: 9px with this line height is what
       // fits an agent's wrapped output in the sidebar without it turning to

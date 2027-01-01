@@ -406,7 +406,18 @@ test("a local Studio: ttyd on a private Unix socket (no TCP port), the page fram
   assert.ok(s.port, s.log());
   const { args, socket } = f.record();
   // The socket, not a port: -i <socket> in a 0700 folder this user owns, the socket 0600, and no -p.
-  assert.deepEqual(args.slice(0, 8), ["-W", "-a", "-i", socket, "-b", "/chat", "-d", "1"]);
+  assert.deepEqual(args.slice(0, 10), [
+    "-W",
+    "-a",
+    "-i",
+    socket,
+    "-b",
+    "/chat",
+    "-d",
+    "1",
+    "-t",
+    "disableLeaveAlert=true",
+  ]);
   assert.ok(!args.includes("-p"), args.join(" "));
   const folder = fs.statSync(path.dirname(socket));
   assert.equal(folder.mode & 0o777, 0o700);
