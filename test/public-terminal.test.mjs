@@ -237,7 +237,10 @@ test("the launcher runs only its selected fixed ttyd command; team mode has no o
       0o600,
     );
     const args = fs.readFileSync(log, "utf8").trim().split("\n");
-    assert.deepEqual(args.slice(0, 11), [
+    // The team terminal: no "Leave site?" when the page goes. The shell keeps ttyd's prompt (leaving ends the shell).
+    const leave = mode === "team" ? ["-t", "disableLeaveAlert=true"] : [];
+    const head = 9 + leave.length;
+    assert.deepEqual(args.slice(0, head), [
       "-p",
       "0",
       "-i",
@@ -247,16 +250,16 @@ test("the launcher runs only its selected fixed ttyd command; team mode has no o
       "-W",
       "-d",
       "1",
-      // No "Leave site?" when the page goes.
-      "-t",
-      "disableLeaveAlert=true",
+      ...leave,
     ]);
+    if (mode === "shell")
+      assert.ok(!args.includes("disableLeaveAlert=true"), "the shell keeps its leave prompt");
     if (mode === "team")
-      assert.deepEqual(args.slice(11), [
+      assert.deepEqual(args.slice(head), [
         process.execPath,
         fileURLToPath(new URL("../tools/herdr-client.mjs", import.meta.url)),
       ]);
-    else assert.deepEqual(args.slice(11), ["/bin/sh", "-l"]);
+    else assert.deepEqual(args.slice(head), ["/bin/sh", "-l"]);
     c.kill("SIGTERM");
     await exit;
   }
