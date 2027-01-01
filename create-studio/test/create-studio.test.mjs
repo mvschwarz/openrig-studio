@@ -512,6 +512,22 @@ test(
 // the manifest names an entry that exists, the provider it needs is the package the provider folder declares, and the
 // verbs the page calls are the verbs the provider answers. The installer itself runs in the SDK's own tests and the
 // Studio's; this keeps the scaffolder's side of that agreement.
+// A --dir with a space used to split the printed install commands into extra words. Each path is one quoted word.
+test("--app's printed install commands quote a path with a space as one shell word", () => {
+  const dir = path.join(tmp(), "my apps");
+  fs.mkdirSync(dir, { recursive: true });
+  const r = run(["week-releases", "--app", "--dir", dir]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.match(
+    r.stdout,
+    /rig ui install-app '[^']*my apps\/week-releases\/app' --provider '[^']*my apps\/week-releases\/provider'/,
+  );
+  assert.match(
+    r.stdout,
+    /install-app\.mjs '[^']*my apps\/week-releases\/app' --provider '[^']*my apps\/week-releases\/provider'/,
+  );
+});
+
 test("--app emits an app install-app can read: manifest, page, and a provider that answers the verb the page calls", async () => {
   const dir = tmp();
   const r = run(["week-releases", "--app", "--dir", dir, "--hint", 'say "hi" <b>']);

@@ -68,18 +68,19 @@ On an older OpenRig without that command, run the installer yourself against Ope
 `$OPENRIG_STUDIO_DIR` when set and otherwise `~/.openrig/studio` (or `$OPENRIG_HOME/studio`):
 
 ```sh
-OPENRIG_STUDIO_DIR="${OPENRIG_STUDIO_DIR:-${OPENRIG_HOME:-$HOME/.openrig}/studio}" node <sdk>/tools/install-app.mjs ./<name>/app --provider ./<name>/provider --enable
+OPENRIG_STUDIO_DIR="${OPENRIG_STUDIO_DIR:-${OPENRIG_HOME:-$HOME/.openrig}/studio}" node <sdk>/tools/install-app.mjs ./<name>/app --provider ./<name>/provider
 ```
 
 **Any other studio:**
 
 ```sh
-OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs <app-dir> [--provider <provider-dir>] --enable
-OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs <app-dir> --force    # a later change to the same app
+OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs <app-dir> [--provider <provider-dir>]
+OPENRIG_STUDIO_DIR=<studio> node <sdk>/tools/install-app.mjs <app-dir> [--provider <provider-dir>] --force    # a later change to the same app
 ```
 
 The installer validates, copies the app (and its own provider) into `extensions/apps|providers`,
-links it into the current code, and enables it. **It REGISTERS the app; it does not make it
+links it into the current code, and turns it on (adds it to `studio.json`'s apps). Add `--no-enable` only to stage an app
+without turning it on. **It REGISTERS the app; it does not make it
 active.** A running release-managed studio activates it within about a second, with no restart:
 its runtime watches `.studio-release/extensions.json` and reports the outcome for the new marker in
 `<studio>/.runtime/extensions-status.json` (`"active"`, or `"failed"` with the reason). With no studio
