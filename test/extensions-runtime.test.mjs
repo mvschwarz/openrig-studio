@@ -123,6 +123,90 @@ function boot(t, studio, config) {
   };
 }
 
+test("a live state provider changes the runtime source and presence ownership without a restart", async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-state-extension-"));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const apps = path.join(root, "apps");
+  app(apps, "base", "base");
+  const fixtures = path.join(root, "declared-fixtures");
+  write(path.join(fixtures, "factory-state.json"), { rig: "declared", seats: [], queue: [] });
+  const config = { port: 0, appsRoot: apps, apps: ["base"], mode: "workspace", fixtures };
+  const s = boot(t, root, config);
+  await s.first("/api/base");
+  const runtimeBoot = JSON.parse((await s.read("/api/contract")).body).runtime.boot;
+  assert.equal(JSON.parse((await s.read("/api/factory/state")).body).rig, "declared");
+  assert.equal(fs.existsSync(path.join(fixtures, ".watched")), false);
+  const baseInventory = ["apps/base", "providers/base"].map((p) => ({
+    path: p,
+    source: path.join(apps, p),
+    contentSha256: hashTree(path.join(apps, p)),
+  }));
+  const signal = (marker, mounted) => {
+    write(path.join(root, "studio.json"), config);
+    const file = path.join(root, ".studio-release/extensions.json");
+    write(file + ".next", {
+      schema: "openrig.extensions-state/v0",
+      marker,
+      generation: null,
+      mounted,
+    });
+    fs.renameSync(file + ".next", file);
+  };
+  const active = (marker) =>
+    until(() => {
+      const status = activationReport(root);
+      return status.marker === marker && status.state === "active";
+    });
+  app(apps, "stateful", "one", { state: true });
+  config.apps.push("stateful");
+  signal("state-added", [
+    ...baseInventory,
+    ...["apps/stateful", "providers/stateful"].map((p) => ({
+      path: p,
+      source: path.join(apps, p),
+      contentSha256: "one",
+    })),
+  ]);
+  await active("state-added");
+  const provider = JSON.parse((await s.read("/api/stateful")).body);
+  const stateDir = path.join(root, ".runtime/state");
+  assert.equal(provider.state, stateDir);
+  write(path.join(stateDir, "factory-state.json"), { rig: "activated", seats: [], queue: [] });
+  let observed;
+  await until(async () => {
+    observed = JSON.parse((await s.read("/api/factory/state")).body);
+    return observed.rig === "activated";
+  }).catch(() =>
+    assert.equal(
+      observed?.rig,
+      "activated",
+      "the live provider must replace the boot-time fixture source",
+    ),
+  );
+  const presence = JSON.parse(fs.readFileSync(path.join(stateDir, ".watched"), "utf8"));
+  assert.equal(presence.version, 1);
+  assert.ok(
+    Date.now() - presence.lastReadAt < 5000,
+    "the activated state source observes its real GET",
+  );
+  assert.equal(JSON.parse((await s.read("/api/contract")).body).runtime.boot, runtimeBoot);
+  assert.equal(fs.existsSync(path.join(fixtures, ".watched")), false);
+  await wait(55000);
+  const quiet = JSON.parse(fs.readFileSync(path.join(stateDir, ".watched"), "utf8"));
+  assert.equal(quiet.readers, 0, "live activation eventually confirms no readers");
+  assert.equal(quiet.lastReadAt, presence.lastReadAt, "no invented state read");
+  config.apps = ["base"];
+  signal("state-removed", baseInventory);
+  await active("state-removed");
+  await until(async () => JSON.parse((await s.read("/api/factory/state")).body).rig === "declared");
+  assert.equal(
+    fs.existsSync(path.join(fixtures, ".watched")),
+    false,
+    "declared fixtures never acquire presence writes",
+  );
+  assert.equal(JSON.parse((await s.read("/api/contract")).body).runtime.boot, runtimeBoot);
+});
+
 test("install, update and removal activate the real surface and provider without restarting the base", async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "studio-extensions-")),
     apps = path.join(root, "apps");

@@ -32,13 +32,13 @@ const arg = (name, dflt) => {
   return i > -1 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
 };
 const PORT = Number(arg("--port", 8890));
-const FIXTURES = path.resolve(arg("--fixtures", path.join(ROOT, "fixtures")));
+let FIXTURES = path.resolve(arg("--fixtures", path.join(ROOT, "fixtures")));
 const MODE = arg("--mode", "demo");
 // Set by the front server only when a provider generates this state (its {{state}} folder, under the studio's .runtime): then the
 // runtime keeps <fixtures>/.watched fresh while anyone is looking, for that provider. Never in demo or a standalone run, whose fixtures
 // can sit inside an installed release.
-const MARK_WATCHED = process.argv.includes("--mark-watched");
-const FILES_ROOT = path.join(FIXTURES, "files-root");
+let MARK_WATCHED = process.argv.includes("--mark-watched");
+let FILES_ROOT = path.join(FIXTURES, "files-root");
 const MANIFEST_PATH = path.join(HERE, "surfaces.json");
 
 // ---- the consumer-surface seam ---------------------------------------------
@@ -534,6 +534,8 @@ function loadSource(src) {
 
   for (const e of src.result.errors) console.error(`manifest ERROR: ${e}`);
   for (const w of src.result.warnings) console.error(`manifest warn:  ${w}`);
+  if (src === consumerSource && src.state.state === "ok")
+    applyObserveSource(src.result.doc?.observe);
 
   // A recovery is a TRANSITION into health, not merely being healthy.
   if (src.state.state === "ok" && previous !== "ok" && previous !== "init") {
@@ -719,6 +721,28 @@ const RECONNECT_FOR = 30000;
 let presenceUnknownUntil = Date.now() + RECONNECT_FOR;
 let lastStateRead = null;
 let presenceError = false;
+function applyObserveSource(observe) {
+  // Optional for standalone runtimes and older consumer manifests. Only the launcher's composed manifest supplies this config.
+  if (
+    !observe ||
+    typeof observe.markWatched !== "boolean" ||
+    !(
+      observe.directory === null ||
+      (typeof observe.directory === "string" && path.isAbsolute(observe.directory))
+    )
+  )
+    return;
+  const directory = observe.directory ?? path.join(ROOT, "fixtures");
+  if (directory === FIXTURES && observe.markWatched === MARK_WATCHED) return;
+  FIXTURES = directory;
+  FILES_ROOT = path.join(FIXTURES, "files-root");
+  MARK_WATCHED = observe.markWatched;
+  lastStateRead = null;
+  presenceUnknownUntil = Date.now() + RECONNECT_FOR;
+  presenceError = false;
+  watchForChanges();
+  markWatched();
+}
 function markWatched(read = false) {
   if (!MARK_WATCHED) return;
   const now = Date.now();

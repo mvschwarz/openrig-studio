@@ -418,6 +418,16 @@ export function composeRail({
   };
 }
 
+// State ownership belongs to the composed providers, including companions and environment bindings, at boot and after activation.
+export const providerClaimsState = (runs) =>
+  [...runs.values()].some((spec) =>
+    [spec.run, ...(spec.run?.companions || [])].some((command) =>
+      [...(command?.args || []), ...Object.values(command?.env || {})].some((value) =>
+        String(value).includes("{{state}}"),
+      ),
+    ),
+  );
+
 // Write the overlay manifest the SDK reads. chatSeats is RUNTIME state — a live
 // rig roster must never be written back into a source-controlled file — so it
 // only ever lands here, in the composed copy.
@@ -429,6 +439,7 @@ export function writeOverlayManifest({
   chatLocalPort,
   welcome,
   primaryRig,
+  observe,
 }) {
   const dir = insideRepo(surfacesOut);
   const doc = {
@@ -455,5 +466,7 @@ export function writeOverlayManifest({
   // shell ships to every box and knows none of their seat names, so a welcome
   // written into FLOOR would be exactly the bespoke lineage we keep removing.
   if (welcome && typeof welcome === "object") doc.welcome = welcome;
+  // The launcher writes this with the composition, so state ownership changes on the same live pointer swap as its providers.
+  if (observe) doc.observe = observe;
   fs.writeFileSync(path.join(dir, "surfaces.json"), JSON.stringify(doc, null, 2) + "\n");
 }

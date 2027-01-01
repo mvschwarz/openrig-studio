@@ -28,5 +28,7 @@ export const proxyTo = (headers) => (p) => (req, res) => {
   res.on("close", () => {
     if (!res.writableFinished) up.destroy();
   });
+  // An early response can finish before its upload. Its caller can still cancel the unfinished request.
+  req.on("aborted", () => up.destroy());
   req.pipe(up);
 };
