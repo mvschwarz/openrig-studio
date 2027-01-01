@@ -55,6 +55,10 @@ const child = spawn(
     "/" + (mode === "shell" ? "terminal" : "team"),
     "-W",
     ...TTYD_QUIET,
+    // No "Leave site?" when the page goes: the terminal and its session stay (the shell's ends with its page, as it always did), and
+    // a prompt a person cancels would keep a Herdr attach, and a desktop Herdr's smaller size, past the page they meant to leave.
+    "-t",
+    "disableLeaveAlert=true",
     ...command,
   ],
   { stdio: ["inherit", "inherit", "pipe"] },
