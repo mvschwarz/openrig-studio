@@ -129,13 +129,19 @@ test("an identity source: the person it names on THIS request; none named is nul
     { ok: true, person: null, source: "host" },
     "a query names no one",
   );
+  // An id at the bound (160, the longest Core names) is that person.
+  assert.deepEqual(await read({ "x-openrig-person": "x".repeat(160) }), {
+    ok: true,
+    person: { id: "x".repeat(160) },
+    source: "host",
+  });
   // Header values are bytes: a deployment percent-encodes an id that isn't plain ASCII, and the read decodes it.
   assert.deepEqual(await read({ "x-openrig-person": "ren%C3%A9e" }), {
     ok: true,
     person: { id: "renée" },
     source: "host",
   });
-  // An id that can't be one (malformed encoding, control characters, over 128 characters) names no one.
+  // An id that can't be one (malformed encoding, control characters, over 160 characters) names no one.
   // A control character anywhere names no one, at either end too: never trimmed away into "maya".
   for (const bad of [
     "%E0%A4%A",
@@ -143,7 +149,7 @@ test("an identity source: the person it names on THIS request; none named is nul
     "%0Amaya",
     "maya%0D",
     "%09maya%09",
-    "x".repeat(129),
+    "x".repeat(161),
     "   ",
   ]) {
     assert.deepEqual(

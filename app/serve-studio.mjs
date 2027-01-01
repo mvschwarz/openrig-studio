@@ -1404,9 +1404,10 @@ const CONTRACT_VERB = "/api/contract";
 // WHO A REQUEST NAMES: the identity header's value on THIS request, as an id. The one reading of that header: GET /api/context
 // and focus attribution both use it, so they name the same person. A deployment sets it from its own verified actor and
 // strips any copy a client sends (the same seam focus.by uses). Header values are bytes, so an id that isn't plain ASCII arrives
-// percent-encoded and is decoded here. Anything that can't be an id (bad encoding, control characters, over 128 characters, blank)
+// percent-encoded and is decoded here. Anything that can't be an id (bad encoding, control characters, over 160 characters, blank)
 // names no one: null, never a guess.
-const PERSON_ID_MAX = 128;
+// 160: the longest person id Core names (its host sends no longer one), so a valid Core person is never dropped here.
+const PERSON_ID_MAX = 160;
 function namedPerson(headers) {
   if (!IDENTITY_HEADER) return null;
   const raw = headers[IDENTITY_HEADER];

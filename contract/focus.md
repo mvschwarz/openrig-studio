@@ -141,7 +141,7 @@ available is *unknown*, which is a different answer from *whatever you say*.
 
 The header's value is **percent-decoded**, exactly as `GET /api/context` reads it (runtime-api.md, context), so
 `by` and an app's context name the same person. A deployment whose ids aren't plain ASCII sends them encoded, since
-header values are bytes. A value that can't be an id (bad encoding, control characters, more than 128 characters,
+header values are bytes. A value that can't be an id (bad encoding, control characters, more than 160 characters,
 blank) is no one: `by` is `null`.
 
 ## Addressing state WITHIN a surface (stable)

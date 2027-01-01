@@ -248,7 +248,7 @@ Who an app is being shown to. A framed app asks this runtime, not the shell.
 - **`source: "none"`:** this runtime has no identity source, so `person` is always `null`.
 - **`source: "host"` with `person: null`:** a source is configured, but this request named no one. That's unknown, never a guess.
 - **The id:** the header's value, percent-decoded (header values are bytes, so an id that isn't plain ASCII arrives encoded).
-  A value that can't be an id (bad encoding, control characters, more than 128 characters, blank) names no one.
+  A value that can't be an id (bad encoding, control characters, more than 160 characters, blank) names no one.
 - **What it means:** it names; it grants nothing. Read it as "the person this deployment says is looking", as true as the
   deployment's own check, never as a proof of who is at the keyboard. A process that can reach this runtime's port directly can
   send the header too.
