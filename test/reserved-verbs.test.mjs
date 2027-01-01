@@ -107,6 +107,8 @@ test("EVERY declared route answers AS ITSELF — the per-route positive control 
   const has = (b, k) => b && typeof b === "object" && k in b;
   const DISCRIMINATORS = {
     "/api/focus": (s) => has(s.body, "focus") && has(s.body, "marker"),
+    // context's { person, source } pair: no other route's body has either key at top level.
+    "/api/context": (s) => has(s.body, "person") && has(s.body, "source"),
     "/api/drive": (s) => has(s.body, "op") && has(s.body, "marker"),
     "/api/capture-target": (s) => has(s.body, "target"),
     "/api/annotations": (s) => has(s.body, "records"),

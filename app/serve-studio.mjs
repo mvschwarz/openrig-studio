@@ -157,6 +157,7 @@ const CAPABILITIES = [
   "shell.protocol",
   "focus.read",
   "focus.write",
+  "context.read",
   "drive.read",
   "drive.write",
   "annotations.read",
@@ -1485,7 +1486,57 @@ function filesSearch(q) {
 // ADD A ROUTE BY ADDING A ROW, then classify the verb in app/verbs.mjs.
 // A verb ending in `/` is a PREFIX, per the shared grammar (verbMatches).
 const CONTRACT_VERB = "/api/contract";
+// WHO A REQUEST NAMES: the identity header's value on THIS request, as an id. The one reading of that header: GET /api/context
+// and focus attribution both use it, so they name the same person. A deployment sets it from its own verified actor and
+// strips any copy a client sends (the same seam focus.by uses). Header values are bytes, so an id that isn't plain ASCII arrives
+// percent-encoded and is decoded here. Anything that can't be an id (bad encoding, control characters, over 160 characters, blank)
+// names no one: null, never a guess.
+// 160: the longest person id Core names (its host sends no longer one), so a valid Core person is never dropped here.
+const PERSON_ID_MAX = 160;
+function namedPerson(headers) {
+  if (!IDENTITY_HEADER) return null;
+  const raw = headers[IDENTITY_HEADER];
+  if (typeof raw !== "string") return null;
+  let id;
+  try {
+    id = decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+  // A control character anywhere (U+0000-U+001F, U+007F) names no one, checked BEFORE trimming: "%0Amaya" is never "maya".
+  for (const ch of id) {
+    const code = ch.codePointAt(0);
+    if (code <= 0x1f || code === 0x7f) return null;
+  }
+  id = id.trim();
+  return id && id.length <= PERSON_ID_MAX ? id : null;
+}
 const API_ROUTES = [
+  // Who is this app being shown to? Only what the deployment's identity header says, read per request and never cached:
+  // person null with source "host" is "configured, but this request named no one"; source "none" is "this runtime has no
+  // identity source". It names; it grants nothing (contract/runtime-api.md, context).
+  {
+    verb: "/api/context",
+    handler: async (ctx, res) => {
+      if (ctx.method !== "GET") {
+        res.writeHead(405, {
+          "content-type": "application/json",
+          allow: "GET",
+          "cache-control": "no-store",
+        });
+        return res.end(JSON.stringify({ ok: false, error: "context is a read: GET it" }));
+      }
+      const id = namedPerson(ctx.headers);
+      res.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      return res.end(
+        JSON.stringify({
+          ok: true,
+          person: id ? { id } : null,
+          source: IDENTITY_HEADER ? "host" : "none",
+        }),
+      );
+    },
+  },
   {
     verb: "/api/focus",
     handler: async (ctx, res) => {
@@ -1501,12 +1552,9 @@ const API_ROUTES = [
           });
         }
         // Read at call time from THIS request. A header on one request says nothing
-        // about the next one.
-        const verified = IDENTITY_HEADER ? ctx.headers[IDENTITY_HEADER] || null : null;
-        const result = writeFocus(
-          patch,
-          typeof verified === "string" && verified ? verified : null,
-        );
+        // about the next one. Read through namedPerson, as GET /api/context reads it, so focus.by
+        // and an app's context name the same person for every id (percent-decoded; not an id: null).
+        const result = writeFocus(patch, namedPerson(ctx.headers));
         return sendJson(res, result.ok ? 200 : 400, result);
       }
       // The read the record never had. `?since=` is the change-signal contract,
