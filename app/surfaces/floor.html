@@ -263,6 +263,12 @@
     let detachedLabel = null, transport = null;
     const setTransport = (mode, label) => { transport = { mode, label }; setConnection(detachedLabel ? 'down' : mode, detachedLabel ?? label); };
 
+    const collectionLabel = (state) => {
+      const at = Date.parse(state.stateCollectedAt || '');
+      return Number.isFinite(at) && Number.isFinite(state.stateAgeMs)
+        ? `Rig state · collected ${new Date(at).toLocaleString()} · ${Math.floor(Math.max(0, state.stateAgeMs) / 1000)} s old when read`
+        : 'Rig state · collection time unknown';
+    };
     function render(state) {
       onScreen = null;
       readRoots();
@@ -293,7 +299,7 @@
         content.innerHTML = `<div class="notice"><strong>${escapeHtml(why)}</strong>` +
           (state.detail ? `<br/><span>${escapeHtml(state.detail)}</span>` : '') + `</div>`;
         document.querySelector('#findbox').hidden = true;
-        updated.textContent = state.generatedAt ? `checked ${new Date(state.generatedAt).toLocaleTimeString()}` : '';
+        updated.textContent = collectionLabel(state);
         detachedLabel = unreadable ? 'rig unreadable' : 'not attached';
         setConnection('down', detachedLabel);
         return;
@@ -418,7 +424,7 @@
         </section>${doneSection}`;
       lastState = state; onScreen = state;
       findWork();
-      updated.textContent = `Runtime snapshot · ${new Date(state.generatedAt).toLocaleString()}`;
+      updated.textContent = collectionLabel(state);
     }
 
     // Find by id: only among the work this floor already holds (this rig's open work and its newest finished work); it reads

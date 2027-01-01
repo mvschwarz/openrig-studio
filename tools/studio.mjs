@@ -27,7 +27,7 @@ import os from "node:os";
 import net from "node:net";
 import path from "node:path";
 import { execFile, execFileSync } from "node:child_process";
-import { composeRail, writeOverlayManifest } from "./compose-rail.mjs";
+import { composeRail, writeOverlayManifest, providerClaimsState } from "./compose-rail.mjs";
 import { createHttpServer } from "./http-server.mjs";
 import {
   liveComposition,
@@ -65,6 +65,7 @@ import {
   upgradeDesktop,
 } from "./desktop.mjs";
 import { KEY_ENV, KEY_HEADER } from "./child-key.mjs";
+import { proxyTo } from "./proxy.mjs";
 import { createSeatSocket, isChatPath, proxyChatPage, upgradeChat } from "./seat-terminal.mjs";
 import { createSupervisor, listening } from "./supervise.mjs";
 import { allocatePorts } from "./ports.mjs";
@@ -420,6 +421,11 @@ if (seat && !seat.socket) console.error(`  warn    : seat terminals off: ${seat.
 process.once("exit", () => seat?.close?.());
 const seatSock = seat?.socket ?? null;
 const seatPort = seatSock ? ports[2 + rail.providers.size] : null;
+const home = os.homedir();
+const exp = (p) =>
+  typeof p === "string"
+    ? path.resolve(STUDIO, p.startsWith("~") ? path.join(home, p.slice(1)) : p)
+    : p;
 // Written again, from the new composition, when a live activation changes the apps.
 // The composition last written: a roster refresh rewrites it with new seats, never the boot composition over a live
 // activation's.
@@ -434,6 +440,16 @@ const writeManifest = (source = lastComposition) => {
     ...(seatPort ? { chatLocalPort: seatPort } : {}),
     ...(config.welcome ? { welcome: config.welcome } : {}),
     ...(config.primaryRig ? { primaryRig: config.primaryRig } : {}),
+    observe: {
+      directory: providerClaimsState(source.providerRuns)
+        ? path.join(RUNTIME_DIR, "state")
+        : config.fixtures
+          ? exp(config.fixtures)
+          : MODE === "demo"
+            ? null
+            : path.join(RUNTIME_DIR, "state"),
+      markWatched: providerClaimsState(source.providerRuns),
+    },
   });
 };
 writeManifest();
@@ -512,11 +528,6 @@ await guard(sdkPort, "runtime");
 for (const [pkg, p] of providerPorts) await guard(p, pkg);
 
 // ---- run the providers from their DECLARED specs ---------------------------
-const home = os.homedir();
-const exp = (p) =>
-  typeof p === "string"
-    ? path.resolve(STUDIO, p.startsWith("~") ? path.join(home, p.slice(1)) : p)
-    : p;
 // Root kinds are an OPEN vocabulary — `roots{}` in studio.json binds any kind
 // by its own name. The four below are the ORIGINAL spellings, kept working.
 //
@@ -775,7 +786,7 @@ const spawnChild = (label, file, args, env, meta = {}) =>
 // That is the seam that stops a real box rendering an invented rig under a
 // live dot: the fiction is a fine SDK example and a lie on a deployed studio.
 const STATE_DIR = path.join(RUNTIME_DIR, "state");
-let stateClaimed = false;
+const stateClaimed = providerClaimsState(rail.providerRuns);
 // Providers are node; a seat terminal is not. Same child tracking so it dies
 // with the studio rather than outliving it and holding a port.
 const spawnRaw = (label, cmd, args, env, meta = {}, opts = {}) =>
@@ -822,7 +833,6 @@ const resolveArgs = (args, pkg) => {
       for (const v of vals.slice(1)) out.push(flag, v);
       continue;
     }
-    if (String(raw).includes("{{state}}")) stateClaimed = true;
     out.push(
       String(raw)
         .replace(/\{\{state\}\}/g, STATE_DIR)
@@ -996,32 +1006,15 @@ spawnChild(
     "--mode",
     MODE,
     ...(fixturesDir ? ["--fixtures", fixturesDir] : []),
+    // Only a provider's generated state is marked while someone is looking (it refreshes only then).
+    ...(stateClaimed ? ["--mark-watched"] : []),
   ],
   {},
   { kind: "runtime", port: sdkPort },
 );
 
 // ---- one origin ------------------------------------------------------------
-const proxy = (p) => (req, res) => {
-  const up = http.request(
-    {
-      host: "127.0.0.1",
-      port: p,
-      path: req.url,
-      method: req.method,
-      headers: { ...req.headers, ...childHeaders() },
-    },
-    (r) => {
-      res.writeHead(r.statusCode || 502, r.headers);
-      r.pipe(res);
-    },
-  );
-  up.on("error", () => {
-    res.writeHead(502, { "content-type": "application/json" });
-    res.end('{"ok":false,"error":"provider unavailable"}');
-  });
-  req.pipe(up);
-};
+const proxy = proxyTo(childHeaders);
 // The terminal frontend, with the clipboard shim spliced in.
 //
 // ttyd ships no OSC-52 handling, so a copy inside a terminal never reaches the

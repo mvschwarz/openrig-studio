@@ -141,6 +141,41 @@ an empty stand-in.
   a deployment's own pages may read. The Floor doesn't draw them. Sent in any
   other shape, they are left out.
 
+### Collection time and reader presence
+
+`generatedAt` is the time this HTTP response was assembled. It does not say
+when the retained rig state was collected. `stateCollectedAt` (ISO timestamp)
+and `stateAgeMs` (nonnegative milliseconds at response time) identify that
+collection when the provider reports it for these exact state bytes. Both are
+`null` when unavailable, including older providers and unmatched metadata.
+
+A provider-backed runtime can opt into `--mark-watched`. It writes `.watched`
+in its state folder as `{version:1, checkedAt:<epoch ms>, readers:<open SSE
+count or null>, lastReadAt:<epoch ms or null>}` on startup, stream connect/disconnect,
+state GET, and the existing 25-second SSE heartbeat. `readers:null` means unknown:
+for 30 seconds after startup or losing the last stream, the runtime cannot
+establish that a page left. Collection continues during this reconnect grace;
+`lastReadAt` still changes only on an actual state GET. With no return, the
+existing heartbeat confirms zero after 30–55 seconds of quiet. A reconnect
+restores the positive stream count immediately. A background page delayed
+beyond that bounded grace may pause collection until its next GET or stream.
+Only a valid observation less than 60 seconds old, with confirmed zero streams
+and no state read in the last 30 seconds, permits collection to pause. The
+provider always collects once at startup, checks presence on its existing timer,
+and resumes within one second
+of a return while idle (plus collection time). Non-SSE consumers continue to
+count through state GETs; consumers needing continuous updates hold the stream
+or read at least every 30 seconds.
+
+Missing, unreadable, malformed, legacy or expired markers mean unknown and
+preserve ordinary collection. If a runtime cannot update or even remove a
+marker, its last evidence expires within 60 seconds; it logs the unknown state.
+Runtime exit has the same bounded fallback. Older runtimes and standalone or
+demo runs do not need to support presence. Internal presence and collection
+metadata do not themselves emit change events. Collection metadata is
+`.factory-state-observed`, containing `collectedAt` and the SHA-256 of the
+exact `factory-state.json` bytes; identical collections update only metadata.
+
 ## stream
 
 ### `GET /api/events` — stable (as a signal)

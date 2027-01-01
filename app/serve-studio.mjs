@@ -18,6 +18,7 @@
 
 import http from "node:http";
 import fs from "node:fs";
+import { createHash } from "node:crypto";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { openVocabMap, lookup, routeRequest } from "./verbs.mjs";
@@ -31,9 +32,13 @@ const arg = (name, dflt) => {
   return i > -1 && process.argv[i + 1] ? process.argv[i + 1] : dflt;
 };
 const PORT = Number(arg("--port", 8890));
-const FIXTURES = path.resolve(arg("--fixtures", path.join(ROOT, "fixtures")));
+let FIXTURES = path.resolve(arg("--fixtures", path.join(ROOT, "fixtures")));
 const MODE = arg("--mode", "demo");
-const FILES_ROOT = path.join(FIXTURES, "files-root");
+// Set by the front server only when a provider generates this state (its {{state}} folder, under the studio's .runtime): then the
+// runtime keeps <fixtures>/.watched fresh while anyone is looking, for that provider. Never in demo or a standalone run, whose fixtures
+// can sit inside an installed release.
+let MARK_WATCHED = process.argv.includes("--mark-watched");
+let FILES_ROOT = path.join(FIXTURES, "files-root");
 const MANIFEST_PATH = path.join(HERE, "surfaces.json");
 
 // ---- the consumer-surface seam ---------------------------------------------
@@ -529,6 +534,8 @@ function loadSource(src) {
 
   for (const e of src.result.errors) console.error(`manifest ERROR: ${e}`);
   for (const w of src.result.warnings) console.error(`manifest warn:  ${w}`);
+  if (src === consumerSource && src.state.state === "ok")
+    applyObserveSource(src.result.doc?.observe);
 
   // A recovery is a TRANSITION into health, not merely being healthy.
   if (src.state.state === "ok" && previous !== "ok" && previous !== "init") {
@@ -706,11 +713,83 @@ function manifestReport() {
 // The envelope is runtime-designed and declared field-by-field in
 // contract/runtime-api.md. generatedAt is stamped fresh on every read so a
 // consumer can tell a live response from a cached one.
+// Presence is an observation with a bounded lifetime, never an old touch
+// interpreted as zero. The provider treats an expired record as unknown.
+const WATCHED = ".watched";
+const OBSERVED = ".factory-state-observed";
+const RECONNECT_FOR = 30000;
+let presenceUnknownUntil = Date.now() + RECONNECT_FOR;
+let lastStateRead = null;
+let presenceError = false;
+function applyObserveSource(observe) {
+  // Optional for standalone runtimes and older consumer manifests. Only the launcher's composed manifest supplies this config.
+  if (
+    !observe ||
+    typeof observe.markWatched !== "boolean" ||
+    !(
+      observe.directory === null ||
+      (typeof observe.directory === "string" && path.isAbsolute(observe.directory))
+    )
+  )
+    return;
+  const directory = observe.directory ?? path.join(ROOT, "fixtures");
+  if (directory === FIXTURES && observe.markWatched === MARK_WATCHED) return;
+  FIXTURES = directory;
+  FILES_ROOT = path.join(FIXTURES, "files-root");
+  MARK_WATCHED = observe.markWatched;
+  lastStateRead = null;
+  presenceUnknownUntil = Date.now() + RECONNECT_FOR;
+  presenceError = false;
+  watchForChanges();
+  markWatched();
+}
+function markWatched(read = false) {
+  if (!MARK_WATCHED) return;
+  const now = Date.now();
+  if (read) lastStateRead = now;
+  try {
+    fs.writeFileSync(
+      path.join(FIXTURES, WATCHED),
+      JSON.stringify({
+        version: 1,
+        checkedAt: now,
+        // Losing a transport does not establish that the page left. Unknown
+        // presence keeps collection running during startup and reconnection.
+        readers: sseClients.size || (now < presenceUnknownUntil ? null : 0),
+        lastReadAt: lastStateRead,
+      }),
+    );
+    presenceError = false;
+  } catch (e) {
+    // No deletion is needed to fail open: even an unremovable record expires.
+    if (!presenceError)
+      console.error(
+        `studio: reader presence is unknown: ${e.message}; its last observation expires within 60 s`,
+      );
+    presenceError = true;
+  }
+}
+function stateObservation(bytes) {
+  try {
+    const m = JSON.parse(fs.readFileSync(path.join(FIXTURES, OBSERVED), "utf8"));
+    const at = Date.parse(m.collectedAt);
+    if (
+      Number.isFinite(at) &&
+      at <= Date.now() &&
+      m.sha256 === createHash("sha256").update(bytes).digest("hex")
+    )
+      return { stateCollectedAt: m.collectedAt, stateAgeMs: Date.now() - at };
+  } catch {
+    /* an older generator does not report collection time */
+  }
+  return { stateCollectedAt: null, stateAgeMs: null };
+}
 function factoryState() {
   const f = path.join(FIXTURES, "factory-state.json");
-  let d;
+  let d, bytes;
   try {
-    d = JSON.parse(fs.readFileSync(f, "utf8"));
+    bytes = fs.readFileSync(f, "utf8");
+    d = JSON.parse(bytes);
   } catch (e) {
     return {
       ok: false,
@@ -769,6 +848,7 @@ function factoryState() {
     ...(MODE === "demo" ? { fixture: "Example data" } : {}),
     rig: d.rig || null,
     generatedAt: new Date().toISOString(),
+    ...stateObservation(bytes),
     ...attachment,
     seats: Array.isArray(d.seats) ? d.seats : [],
     queue: Array.isArray(d.queue) ? d.queue : [],
@@ -855,6 +935,11 @@ function watchForChanges() {
   for (const target of targets) {
     try {
       const w = fs.watch(target.dir, { recursive: target.recursive }, (_ev, name) => {
+        if (
+          target.dir === FIXTURES &&
+          (name === WATCHED || name === OBSERVED || name === OBSERVED + ".tmp")
+        )
+          return;
         target.onEvent(name);
         sseBroadcast();
       });
@@ -1649,7 +1734,13 @@ const API_ROUTES = [
       });
     },
   },
-  { verb: "/api/factory/state", handler: (ctx, res) => sendJson(res, 200, factoryState()) },
+  {
+    verb: "/api/factory/state",
+    handler: (ctx, res) => {
+      markWatched(true);
+      sendJson(res, 200, factoryState());
+    },
+  },
   {
     verb: "/api/events",
     handler: (ctx, res) => {
@@ -1660,7 +1751,12 @@ const API_ROUTES = [
       });
       res.write(`: connected\n\n`);
       sseClients.add(res);
-      ctx.onClose(() => sseClients.delete(res));
+      markWatched();
+      ctx.onClose(() => {
+        sseClients.delete(res);
+        if (sseClients.size === 0) presenceUnknownUntil = Date.now() + RECONNECT_FOR;
+        markWatched();
+      });
       return;
     },
   },
@@ -1773,6 +1869,7 @@ const handleRequest = async (req, res) => {
           req,
           { searchParams: m.searchParams, verb: row.verb, rest: m.rest },
           readBody,
+          res,
         );
         // A RESPONSE FACADE, not the raw `res`. Node's ServerResponse
         // back-references the request (`res.req`, the socket), so handing
@@ -1959,8 +2056,10 @@ const handleRequest = async (req, res) => {
 // next to the function it calls.
 watchForChanges();
 loadManifest();
+markWatched(); // startup leaves time for existing pages to reconnect
 setInterval(integrityCheck, 1000).unref?.();
 setInterval(() => {
+  markWatched();
   for (const res of sseClients) {
     try {
       res.write(`: heartbeat\n\n`);
