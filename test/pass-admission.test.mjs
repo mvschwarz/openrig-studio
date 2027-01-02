@@ -1373,3 +1373,27 @@ test("people: a link saved by hand while this binder's add is in flight wins; th
   assert.deepEqual(boundStore(bound).read().people, { "sam@other.test": "sam" });
   assert.deepEqual(boundStore(bound).read().pending, {}, "its intent is cleared");
 });
+
+test("people: a correction saved by hand for the same key while its add is in flight is kept; the add never writes over it", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bound = path.join(dir, "bound.json");
+  const listed = [];
+  const run = async (args) => {
+    if (args[2] === "list")
+      return JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) });
+    listed.push(args[3]);
+    boundStore(bound).save({ people: { "sam@corp.test": "samuel" } }); // the operator corrects this key meanwhile
+    return "";
+  };
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" }),
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+  });
+  assert.equal(await people.ensure({ email: "sam@corp.test", access: "collaborator" }), false);
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "samuel", "the operator's link");
+  assert.deepEqual(boundStore(bound).read().people, { "sam@corp.test": "samuel" });
+  assert.deepEqual(boundStore(bound).read().pending, {}, "its intent is cleared");
+});
