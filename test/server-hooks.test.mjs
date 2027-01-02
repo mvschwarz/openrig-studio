@@ -1440,33 +1440,37 @@ test("with a viewer socket named, the loopback port strips the person header the
 });
 
 test("the owner socket's private bind name fits beside any socket path that fits: closing it never removes a replacement's socket", async (t) => {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "osl-"));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  // A folder so long that ".<pid><4>.sock" passes the 100-byte limit while "v.sock" still fits.
-  const pad = 100 - "/v.sock".length - Buffer.byteLength(root) - 1;
-  assert.ok(pad > 0);
-  const dir = path.join(root, "d".repeat(pad));
-  fs.mkdirSync(dir, { mode: 0o700 });
-  const sock = path.join(dir, "v.sock");
-  assert.equal(Buffer.byteLength(sock), 100);
-  const answer = () =>
-    new Promise((r) =>
-      http.get({ socketPath: sock, path: "/" }, (res) => {
-        let x = "";
-        res.on("data", (d) => (x += d));
-        res.on("end", () => r(x));
-      }),
-    );
-  const a = await listenOwnerSocket(sock, (_q, s) => s.end("a"));
-  assert.equal(await answer(), "a");
-  // The path taken over by a second listener while the first is still open: the first's close leaves the second's socket alone.
-  fs.unlinkSync(sock);
-  const b = await listenOwnerSocket(sock, (_q, s) => s.end("b"));
-  t.after(() => b.close());
-  a.close();
-  await delay(50);
-  assert.ok(fs.existsSync(sock), "the replacement's socket is still there");
-  assert.equal(await answer(), "b");
+  // Each socket path is exactly 100 bytes: "v.sock" in a 93-byte folder (".<pid><4>.sock" wouldn't fit), and at the boundary the
+  // shortest names it accepts, "ab" in a 97-byte folder (room for ".x" only) and "v" in a 98-byte folder (room for one character).
+  for (const base of ["v.sock", "ab", "v"]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "osl-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const pad = 100 - 1 - Buffer.byteLength(base) - Buffer.byteLength(root) - 1;
+    assert.ok(pad > 0);
+    const dir = path.join(root, "d".repeat(pad));
+    fs.mkdirSync(dir, { mode: 0o700 });
+    const sock = path.join(dir, base);
+    assert.equal(Buffer.byteLength(sock), 100, base);
+    const answer = () =>
+      new Promise((r) =>
+        http.get({ socketPath: sock, path: "/" }, (res) => {
+          let x = "";
+          res.on("data", (d) => (x += d));
+          res.on("end", () => r(x));
+        }),
+      );
+    const a = await listenOwnerSocket(sock, (_q, s) => s.end("a"));
+    assert.equal(await answer(), "a", base);
+    // The path taken over by a second listener while the first is still open: the first's close leaves the second's socket alone.
+    fs.unlinkSync(sock);
+    const b = await listenOwnerSocket(sock, (_q, s) => s.end("b"));
+    t.after(() => b.close());
+    a.close();
+    await delay(50);
+    assert.ok(fs.existsSync(sock), `${base}: the replacement's socket is still there`);
+    assert.equal(await answer(), "b", base);
+    assert.deepEqual(fs.readdirSync(dir).sort(), [base], `${base}: no private name left behind`);
+  }
 });
 
 test("the viewer socket serves with the SDK's own server: a viewer header a host adds after many filler headers still arrives", async (t) => {
