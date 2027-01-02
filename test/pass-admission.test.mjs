@@ -1312,12 +1312,33 @@ test("people: the cap on new people never holds back linking a person this binde
       ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
       : (listed.push(args[3]), "");
   const rule = (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" });
-  const first = createPeople({ personOf: rule, boundFile: bound, run, canAdd: () => true, addsPerDay: { evaluator: 1 }, store: failingLinkStore(bound) });
-  assert.equal(await first.ensure({ email: "sam@corp.test", access: "evaluator" }), false, "added, but its link wasn't saved");
+  const first = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    addsPerDay: { evaluator: 1 },
+    store: failingLinkStore(bound),
+  });
+  assert.equal(
+    await first.ensure({ email: "sam@corp.test", access: "evaluator" }),
+    false,
+    "added, but its link wasn't saved",
+  );
   // A restart, and the label's one new person today goes to someone else first.
-  const later = createPeople({ personOf: rule, boundFile: bound, run, canAdd: () => true, addsPerDay: { evaluator: 1 } });
+  const later = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    addsPerDay: { evaluator: 1 },
+  });
   assert.equal(await later.ensure({ email: "ria@corp.test", access: "evaluator" }), true);
-  assert.equal(await later.ensure({ email: "sam@corp.test", access: "evaluator" }), true, "linking an add already made adds no one");
+  assert.equal(
+    await later.ensure({ email: "sam@corp.test", access: "evaluator" }),
+    true,
+    "linking an add already made adds no one",
+  );
   assert.equal(later.personOf({ email: "sam@corp.test" }), "sam");
   assert.deepEqual(listed, ["sam", "ria"], "nobody was added twice");
   // The cap still holds a new person.
@@ -1331,7 +1352,8 @@ test("people: a link saved by hand while this binder's add is in flight wins; th
   const bound = path.join(dir, "bound.json");
   const listed = [];
   const run = async (args) => {
-    if (args[2] === "list") return JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) });
+    if (args[2] === "list")
+      return JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) });
     listed.push(args[3]);
     boundStore(bound).save({ people: { "sam@other.test": "sam" } }); // the operator links another key meanwhile
     return "";
@@ -1343,7 +1365,11 @@ test("people: a link saved by hand while this binder's add is in flight wins; th
     canAdd: () => true,
   });
   assert.equal(await people.ensure({ email: "sam@corp.test", access: "collaborator" }), false);
-  assert.equal(people.personOf({ email: "sam@corp.test" }), null, "never a second key on one person");
+  assert.equal(
+    people.personOf({ email: "sam@corp.test" }),
+    null,
+    "never a second key on one person",
+  );
   assert.deepEqual(boundStore(bound).read().people, { "sam@other.test": "sam" });
   assert.deepEqual(boundStore(bound).read().pending, {}, "its intent is cleared");
 });
