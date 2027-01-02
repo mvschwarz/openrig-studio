@@ -1397,3 +1397,36 @@ test("people: a correction saved by hand for the same key while its add is in fl
   assert.deepEqual(boundStore(bound).read().people, { "sam@corp.test": "samuel" });
   assert.deepEqual(boundStore(bound).read().pending, {}, "its intent is cleared");
 });
+
+test("people: a bound file that stops parsing (a hand edit's typo, an editor mid-write) keeps the links already read, until it parses again", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bound = path.join(dir, "bound.json");
+  const listed = [];
+  const run = async (args) =>
+    args[2] === "list"
+      ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+      : (listed.push(args[3]), "");
+  const lines = [];
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" }),
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    log: (l) => lines.push(l),
+  });
+  assert.equal(await people.ensure({ email: "sam@corp.test", access: "collaborator" }), true);
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "sam");
+  const touch = (s) => {
+    fs.writeFileSync(bound, s);
+    const at = new Date(Date.now() + (touch.n = (touch.n ?? 0) + 5_000));
+    fs.utimesSync(bound, at, at);
+  };
+  touch('{ "people": { "sam@corp.test": "sam", } }'); // a trailing comma
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "sam", "still the person already read");
+  assert.equal(lines.filter((l) => /doesn't parse/.test(l)).length, 1, "said once");
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "sam");
+  assert.equal(lines.filter((l) => /doesn't parse/.test(l)).length, 1, "not on every request");
+  touch(JSON.stringify({ people: { "sam@corp.test": "samuel" } })); // fixed, with a correction
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "samuel", "read again once it parses");
+});
