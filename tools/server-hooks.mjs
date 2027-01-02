@@ -17,6 +17,8 @@
 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
+import { admitHeaders, dropIdentity } from "../lib/pass-admission/headers.mjs";
+import { SOCKET_PATH_MAX } from "../lib/owner-socket.mjs";
 
 // The box's own health check is never put behind a sign-in: a supervisor must be able to ask it.
 export const isHealth = (req, url) =>
@@ -127,13 +129,130 @@ export function writeAllowed(req, allowedOrigins = new Set()) {
   return fromOwnPages(req, allowedOrigins);
 }
 
+// ---- A host that verifies its own viewers: the viewer socket (contract/server-hooks.md) ----
+// A host in front of this Studio that verifies who its viewer is (a tailnet login on its own socket, say) hands the viewer over on an
+// owner-only socket of this Studio's user, as x-openrig-viewer. The Studio writes x-openrig-identity from it (pass-admission's
+// admitHeaders), the only place it's written without hooks, and the loopback port strips every client copy. Only with the loopback gate.
+export const VIEWER_HEADER = "x-openrig-viewer";
+const EMAIL = /^[^\s@]{1,128}@[^\s@]{1,125}$/;
+// No control character anywhere (a header value can't carry one, and an address never has one).
+const hasControl = (s) => [...s].some((c) => c.charCodeAt(0) < 0x20 || c.charCodeAt(0) === 0x7f);
+
+/** studio.json "viewerSocket", else STUDIO_VIEWER_SOCKET: { path } or { off: why }, or null when neither names one. */
+export function viewerSocketFrom({ config, env = process.env } = {}) {
+  const named = config?.viewerSocket ?? env.STUDIO_VIEWER_SOCKET ?? "";
+  if (!named) return null;
+  if (typeof named !== "string" || !path.isAbsolute(named))
+    return { off: "the viewer socket's path must be absolute" };
+  if (Buffer.byteLength(named) > SOCKET_PATH_MAX)
+    return { off: `the viewer socket's path is longer than ${SOCKET_PATH_MAX} bytes` };
+  return { path: named };
+}
+
+/** The configured person header (--identity-header's environment, OPENRIG_STUDIO_IDENTITY_HEADER), lower case, or null. */
+export const personHeaderFrom = (env = process.env) => {
+  const h = String(env.OPENRIG_STUDIO_IDENTITY_HEADER ?? "")
+    .trim()
+    .toLowerCase();
+  return /^[a-z0-9][a-z0-9-]{0,62}$/.test(h) ? h : null;
+};
+
+/** The viewer a request on the viewer socket names: exactly one x-openrig-viewer, JSON of exactly { email, owner } with owner a real
+ *  boolean and email one address, and optionally exp (whole seconds since the epoch, returned as given). Anything else is null (refused).
+ *  Exported so a hook's own listener reads the header the same way. */
+export function viewerOf(req) {
+  const all =
+    req?.headersDistinct?.[VIEWER_HEADER] ??
+    (req?.headers?.[VIEWER_HEADER] == null ? [] : [req.headers[VIEWER_HEADER]].flat());
+  if (all.length !== 1 || typeof all[0] !== "string" || all[0].length > 1024) return null;
+  let v;
+  try {
+    v = JSON.parse(all[0]);
+  } catch {
+    return null;
+  }
+  if (!v || typeof v !== "object" || Array.isArray(v)) return null;
+  // Exactly email and owner, and an optional exp: when the viewer's sign-in ends, in whole seconds since the epoch, for a consumer that
+  // checks it (a hook's own listener, before an upgrade). This parser only reads it; it never decides expiry.
+  const keys = Object.keys(v)
+    .filter((k) => k !== "exp")
+    .sort();
+  if (keys.length !== 2 || keys[0] !== "email" || keys[1] !== "owner") return null;
+  if ("exp" in v && !(Number.isSafeInteger(v.exp) && v.exp > 0)) return null;
+  if (
+    typeof v.owner !== "boolean" ||
+    typeof v.email !== "string" ||
+    v.email.length > 254 ||
+    !EMAIL.test(v.email) ||
+    hasControl(v.email)
+  )
+    return null;
+  return { email: v.email, owner: v.owner, ...("exp" in v ? { exp: v.exp } : {}) };
+}
+
+/** Every client copy of an identity this Studio writes, off a request the loopback port admits: x-openrig-identity and x-openrig-viewer
+ *  always; the configured person header too when a viewer socket is configured (without one, an upstream proxy that sets it keeps
+ *  working as before). */
+export function stripClientIdentity(req, personHeader = null) {
+  dropIdentity(req, { personHeader: VIEWER_HEADER });
+  if (personHeader) dropIdentity(req, { personHeader });
+  return req;
+}
+
+/** The viewer socket's admission. The socket's own mode is the gate (every process of this Studio's user, nothing else), so there's no
+ *  Host check: a host's socket request names no port. The Funnel refusal stays, and a change (any method but GET, HEAD and OPTIONS)
+ *  needs an Origin in STUDIO_ALLOWED_ORIGINS, or no Origin and a Sec-Fetch-Site that doesn't say another site sent it. Never "this
+ *  Studio's own address", which would be built from the socket's Host. */
+export function viewerAdmission({
+  allowedOrigins = new Set(),
+  env = process.env,
+  personHeader = null,
+} = {}) {
+  const exposed = !!funnelExposure(env);
+  const refuse = (res, line) => {
+    res.writeHead(403, {
+      "content-type": "text/plain; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    res.end(line);
+  };
+  const changeAllowed = (req) => {
+    if (SAFE_METHODS.has(String(req?.method || "GET").toUpperCase())) return true;
+    const origin = req?.headers?.origin;
+    const site = String(req?.headers?.["sec-fetch-site"] ?? "").toLowerCase();
+    if (typeof origin === "string" && origin)
+      return origin !== "null" && allowedOrigins.has(origin.toLowerCase());
+    return !OTHER_SITE.has(site);
+  };
+  return {
+    http(req, res, next) {
+      if (exposed || hasFunnelMarker(req)) return refuse(res, FUNNEL_WITHOUT_SIGNIN);
+      if (!changeAllowed(req)) return refuse(res, NOT_FROM_HERE);
+      const viewer = viewerOf(req);
+      if (!viewer)
+        return refuse(res, "This socket takes one viewer from the host in front of this Studio.\n");
+      const v = {
+        sub: null,
+        email: viewer.email,
+        access: viewer.owner ? "owner" : "member",
+        workspace: null,
+      };
+      // The one rewrite: ordinary headers kept (x-openrig-conversation among them), every x-openrig-* the request carried dropped, the
+      // viewer header included, and x-openrig-identity written.
+      admitHeaders(req, v, { personHeader });
+      return next({ workspace: "full", access: v.access, email: v.email });
+    },
+  };
+}
+
 // The default admission. `ports` is a function so the check follows the port the server actually bound
-// (studio.json may ask for port 0).
+// (studio.json may ask for port 0). `personHeader`: strip the configured person header too (only when a viewer socket is configured).
 export function loopbackAdmission({
   ports,
   allowedHosts = [],
   allowedOrigins = new Set(),
   env = process.env,
+  personHeader = null,
 }) {
   const exposed = !!funnelExposure(env);
   const extra = [
@@ -157,12 +276,15 @@ export function loopbackAdmission({
       if (exposed || hasFunnelMarker(req)) return refuse(res, FUNNEL_WITHOUT_SIGNIN);
       if (!isLoopbackHost(req, ports, allowedHosts)) return refuse(res, NOT_HERE);
       if (!writeAllowed(req, allowedOrigins)) return refuse(res, NOT_FROM_HERE);
+      stripClientIdentity(req, personHeader);
       return next(LOCAL_OWNER);
     },
     upgrade(req, socket, head, next) {
       if (exposed || hasFunnelMarker(req)) return refuseUpgrade(socket);
-      if (isLoopbackHost(req, ports, allowedHosts) && fromOwnPages(req, allowedOrigins))
+      if (isLoopbackHost(req, ports, allowedHosts) && fromOwnPages(req, allowedOrigins)) {
+        stripClientIdentity(req, personHeader);
         return next(LOCAL_OWNER);
+      }
       refuseUpgrade(socket);
     },
   };
@@ -248,11 +370,13 @@ export function hooksPath({ config, env = process.env, studioDir }) {
 export async function loadServerHooks({ config, env = process.env, studioDir, ctx, ports }) {
   const file = hooksPath({ config, env, studioDir });
   if (!file) {
+    const viewer = viewerSocketFrom({ config, env });
     const admission = loopbackAdmission({
       ports,
       allowedHosts: allowedHostsFrom(env),
       allowedOrigins: allowedOriginsFrom(env),
       env,
+      personHeader: viewer?.path ? personHeaderFrom(env) : null,
     });
     const exposure = funnelExposure(env);
     if (exposure) ctx?.log?.(`Tailscale Funnel exposure: ${exposure.replace(/\s+/g, " ")}`);

@@ -55,8 +55,12 @@ import {
   isHealth,
   loadServerHooks,
   notifyHealth,
+  personHeaderFrom,
   refuseUpgrade,
+  viewerAdmission,
+  viewerSocketFrom,
 } from "./server-hooks.mjs";
+import { listenOwnerSocket } from "../lib/owner-socket.mjs";
 import {
   DESKTOP_PATH,
   desktopAnswering,
@@ -769,6 +773,13 @@ console.log("  key     : the runtime and providers answer only this process (a n
 const supervisor = createSupervisor();
 // Refusal and unexpected exits stop only this startup's own children.
 process.once("exit", () => supervisor.stop("SIGTERM"));
+// This Studio's own setting for its viewer socket never passes to a child: a Studio started from one of its terminals would otherwise
+// claim the same path.
+const parentEnv = () => {
+  const e = { ...process.env };
+  delete e.STUDIO_VIEWER_SOCKET;
+  return e;
+};
 const spawnChild = (label, file, args, env, meta = {}) =>
   supervisor.start(
     label,
@@ -776,7 +787,7 @@ const spawnChild = (label, file, args, env, meta = {}) =>
     ["--import", CHILD_GUARD, ...hooks.child.nodeArgs(), file, ...args],
     {
       stdio: "inherit",
-      env: { ...process.env, ...hooks.child.env(), STUDIO_MODE: MODE, ...env, [KEY_ENV]: childKey },
+      env: { ...parentEnv(), ...hooks.child.env(), STUDIO_MODE: MODE, ...env, [KEY_ENV]: childKey },
     },
     meta,
   );
@@ -794,7 +805,7 @@ const spawnRaw = (label, cmd, args, env, meta = {}, opts = {}) =>
     label,
     cmd,
     args,
-    { stdio: "inherit", ...opts, env: { ...process.env, ...env } },
+    { stdio: "inherit", ...opts, env: { ...parentEnv(), ...env } },
     meta,
   );
 // The owner's shell terminal, when this Studio started it (autoShellSocket above). The socket's folder is this Studio's own,
@@ -1132,6 +1143,38 @@ const studioServer = createHttpServer((req, res) => {
   );
 });
 
+// The viewer socket (contract/server-hooks.md, "A host that verifies its own viewers"): only with the loopback gate. A host that
+// verified its viewer hands it over here, and this Studio writes x-openrig-identity from it. A setting that's wrong, or a socket that
+// can't be made, turns it off in one boot line: the host then gets no socket and answers its viewer plainly, never by the loopback port.
+const viewerSetting = viewerSocketFrom({ config, env: process.env });
+let viewerSocket = null;
+if (viewerSetting && !hooks.local)
+  console.log("  viewer socket off: only with the loopback gate (server hooks own identity)");
+else if (viewerSetting?.off) console.log(`  viewer socket off: ${viewerSetting.off}`);
+else if (viewerSetting?.path) {
+  const viewerDoor = viewerAdmission({
+    allowedOrigins: hooks.allowedOrigins,
+    env: process.env,
+    personHeader: personHeaderFrom(process.env),
+  });
+  try {
+    viewerSocket = await listenOwnerSocket(viewerSetting.path, (req, res) => {
+      const url = parseUrl(req);
+      if (!url) return refuseRequest(res, 400);
+      return guarded(
+        () =>
+          viewerDoor.http(req, res, (principal) =>
+            isPrincipal(principal) ? route(req, res, url, principal) : refuseRequest(res, 403),
+          ),
+        res,
+      );
+    });
+    console.log(`  viewer socket: ${viewerSetting.path} (this user's processes only; HTTP)`);
+  } catch (e) {
+    console.log(`  viewer socket off: ${String(e?.message ?? e).slice(0, 200)}`);
+  }
+}
+
 function route(req, res, url, principal) {
   // The box's own health: every child it runs, whether it's up and whether its port answers. 503 when any isn't.
   // Anyone may ask. Which children, their pids and ports go only to this computer on a loopback-only Studio, or, behind
@@ -1353,6 +1396,7 @@ for (const sig of ["SIGINT", "SIGTERM"])
   process.on(sig, () => {
     extensionRefresh.close();
     terminals.close();
+    viewerSocket?.close();
     try {
       hooks.close();
     } catch {
