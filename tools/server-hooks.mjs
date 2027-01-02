@@ -152,7 +152,8 @@ export function viewerSocketFrom({ config, env = process.env } = {}) {
   if (Buffer.byteLength(named) > SOCKET_PATH_MAX)
     return { off: `the viewer socket's path is longer than ${SOCKET_PATH_MAX} bytes` };
   // A person header the viewer's admission can't write (an ordinary header, the identity header, the conversation key, not a plain
-  // token): off at boot in one line, never an enabled socket that answers every viewer 503.
+  // token): off at boot in one line, never an enabled socket that answers every viewer 503. The runtime still reads the header as the
+  // operator named it (serve-studio.mjs), and the line says so.
   const person = String(env.OPENRIG_STUDIO_IDENTITY_HEADER ?? "")
     .trim()
     .toLowerCase();
@@ -160,7 +161,9 @@ export function viewerSocketFrom({ config, env = process.env } = {}) {
     try {
       checkPersonHeader(person);
     } catch (e) {
-      return { off: e.message };
+      return {
+        off: `${e.message}; the runtime still reads "${person}" as the person header, as configured`,
+      };
     }
   return { path: named };
 }

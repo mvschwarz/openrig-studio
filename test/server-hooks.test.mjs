@@ -1394,6 +1394,11 @@ test("a person header the viewer socket can't use turns the socket off at boot, 
   for (const bad of ["x-openrig-conversation", "host", "x-openrig-identity", "x_person"]) {
     const v = viewerSocketFrom({ config: {}, env: { ...at, OPENRIG_STUDIO_IDENTITY_HEADER: bad } });
     assert.ok(v?.off, `${bad}: off with why`);
+    assert.match(
+      v.off,
+      new RegExp(`the runtime still reads "${bad}" as the person header, as configured$`),
+      `${bad}: says the runtime still uses it`,
+    );
     assert.equal(v.path, undefined);
   }
   assert.deepEqual(
