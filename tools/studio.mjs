@@ -1158,17 +1158,22 @@ else if (viewerSetting?.path) {
     personHeader: personHeaderFrom(process.env),
   });
   try {
-    viewerSocket = await listenOwnerSocket(viewerSetting.path, (req, res) => {
-      const url = parseUrl(req);
-      if (!url) return refuseRequest(res, 400);
-      return guarded(
-        () =>
-          viewerDoor.http(req, res, (principal) =>
-            isPrincipal(principal) ? route(req, res, url, principal) : refuseRequest(res, 403),
-          ),
-        res,
-      );
-    });
+    // The SDK's own server (http-server.mjs): a viewer header the host adds last never goes missing behind filler headers.
+    viewerSocket = await listenOwnerSocket(
+      viewerSetting.path,
+      (req, res) => {
+        const url = parseUrl(req);
+        if (!url) return refuseRequest(res, 400);
+        return guarded(
+          () =>
+            viewerDoor.http(req, res, (principal) =>
+              isPrincipal(principal) ? route(req, res, url, principal) : refuseRequest(res, 403),
+            ),
+          res,
+        );
+      },
+      { createServer: createHttpServer },
+    );
     console.log(`  viewer socket: ${viewerSetting.path} (this user's processes only; HTTP)`);
   } catch (e) {
     console.log(`  viewer socket off: ${String(e?.message ?? e).slice(0, 200)}`);

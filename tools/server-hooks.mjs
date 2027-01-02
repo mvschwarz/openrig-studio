@@ -17,7 +17,12 @@
 
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { admitHeaders, dropIdentity } from "../lib/pass-admission/headers.mjs";
+import {
+  admitHeaders,
+  dropIdentity,
+  checkPersonHeader,
+  ALLOWED,
+} from "../lib/pass-admission/headers.mjs";
 import { SOCKET_PATH_MAX } from "../lib/owner-socket.mjs";
 
 // The box's own health check is never put behind a sign-in: a supervisor must be able to ask it.
@@ -146,15 +151,31 @@ export function viewerSocketFrom({ config, env = process.env } = {}) {
     return { off: "the viewer socket's path must be absolute" };
   if (Buffer.byteLength(named) > SOCKET_PATH_MAX)
     return { off: `the viewer socket's path is longer than ${SOCKET_PATH_MAX} bytes` };
+  // A person header the viewer's admission can't write (an ordinary header, the identity header, the conversation key, not a plain
+  // token): off at boot in one line, never an enabled socket that answers every viewer 503. The runtime still reads the header as the
+  // operator named it (serve-studio.mjs), and the line says so.
+  const person = String(env.OPENRIG_STUDIO_IDENTITY_HEADER ?? "")
+    .trim()
+    .toLowerCase();
+  if (person)
+    try {
+      checkPersonHeader(person);
+    } catch (e) {
+      return {
+        off: `${e.message}; the runtime still reads "${person}" as the person header, as configured`,
+      };
+    }
   return { path: named };
 }
 
-/** The configured person header (--identity-header's environment, OPENRIG_STUDIO_IDENTITY_HEADER), lower case, or null. */
+/** The configured person header (--identity-header's environment, OPENRIG_STUDIO_IDENTITY_HEADER), trimmed and lower case as the
+ *  runtime reads it (so the loopback port drops every spelling the runtime trusts, x_person too), or null: none, or an ordinary header
+ *  (host and the like are never stripped). The viewer socket checks the name itself (viewerSocketFrom). */
 export const personHeaderFrom = (env = process.env) => {
   const h = String(env.OPENRIG_STUDIO_IDENTITY_HEADER ?? "")
     .trim()
     .toLowerCase();
-  return /^[a-z0-9][a-z0-9-]{0,62}$/.test(h) ? h : null;
+  return h && !ALLOWED.has(h) ? h : null;
 };
 
 /** The viewer a request on the viewer socket names: exactly one x-openrig-viewer, JSON of exactly { email, owner } with owner a real
@@ -376,7 +397,8 @@ export async function loadServerHooks({ config, env = process.env, studioDir, ct
       allowedHosts: allowedHostsFrom(env),
       allowedOrigins: allowedOriginsFrom(env),
       env,
-      personHeader: viewer?.path ? personHeaderFrom(env) : null,
+      // A viewer socket named, even one turned off: the runtime still trusts the person header, so no loopback client may send it.
+      personHeader: viewer ? personHeaderFrom(env) : null,
     });
     const exposure = funnelExposure(env);
     if (exposure) ctx?.log?.(`Tailscale Funnel exposure: ${exposure.replace(/\s+/g, " ")}`);

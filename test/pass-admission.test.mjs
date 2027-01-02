@@ -1277,3 +1277,156 @@ test("people: a bound file that doesn't parse is never saved over, so a hand-mad
   boundStore(fresh).save({ people: { "x@a.test": "x" } });
   assert.deepEqual(boundStore(fresh).read().people, { "x@a.test": "x" });
 });
+
+test("people: a link the operator corrects by hand is read for a key already linked, without a restart", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bound = path.join(dir, "bound.json");
+  const listed = [];
+  const run = async (args) =>
+    args[2] === "list"
+      ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+      : (listed.push(args[3]), "");
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" }),
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+  });
+  assert.equal(await people.ensure({ email: "sam@corp.test", access: "collaborator" }), true);
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "sam");
+  // The operator repairs the link by hand (the contract invites it): the next request reads it.
+  fs.writeFileSync(bound, JSON.stringify({ people: { "sam@corp.test": "samuel" } }));
+  const later = new Date(Date.now() + 5_000);
+  fs.utimesSync(bound, later, later);
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "samuel");
+});
+
+test("people: the cap on new people never holds back linking a person this binder already added (a failed link save, then a restart)", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bound = path.join(dir, "bound.json");
+  const listed = [];
+  const run = async (args) =>
+    args[2] === "list"
+      ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+      : (listed.push(args[3]), "");
+  const rule = (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" });
+  const first = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    addsPerDay: { evaluator: 1 },
+    store: failingLinkStore(bound),
+  });
+  assert.equal(
+    await first.ensure({ email: "sam@corp.test", access: "evaluator" }),
+    false,
+    "added, but its link wasn't saved",
+  );
+  // A restart, and the label's one new person today goes to someone else first.
+  const later = createPeople({
+    personOf: rule,
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    addsPerDay: { evaluator: 1 },
+  });
+  assert.equal(await later.ensure({ email: "ria@corp.test", access: "evaluator" }), true);
+  assert.equal(
+    await later.ensure({ email: "sam@corp.test", access: "evaluator" }),
+    true,
+    "linking an add already made adds no one",
+  );
+  assert.equal(later.personOf({ email: "sam@corp.test" }), "sam");
+  assert.deepEqual(listed, ["sam", "ria"], "nobody was added twice");
+  // The cap still holds a new person.
+  assert.equal(await later.ensure({ email: "lee@corp.test", access: "evaluator" }), false);
+  assert.deepEqual(listed, ["sam", "ria"]);
+});
+
+test("people: a link saved by hand while this binder's add is in flight wins; the add's key isn't linked to the same person", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bound = path.join(dir, "bound.json");
+  const listed = [];
+  const run = async (args) => {
+    if (args[2] === "list")
+      return JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) });
+    listed.push(args[3]);
+    boundStore(bound).save({ people: { "sam@other.test": "sam" } }); // the operator links another key meanwhile
+    return "";
+  };
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" }),
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+  });
+  assert.equal(await people.ensure({ email: "sam@corp.test", access: "collaborator" }), false);
+  assert.equal(
+    people.personOf({ email: "sam@corp.test" }),
+    null,
+    "never a second key on one person",
+  );
+  assert.deepEqual(boundStore(bound).read().people, { "sam@other.test": "sam" });
+  assert.deepEqual(boundStore(bound).read().pending, {}, "its intent is cleared");
+});
+
+test("people: a correction saved by hand for the same key while its add is in flight is kept; the add never writes over it", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bound = path.join(dir, "bound.json");
+  const listed = [];
+  const run = async (args) => {
+    if (args[2] === "list")
+      return JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) });
+    listed.push(args[3]);
+    boundStore(bound).save({ people: { "sam@corp.test": "samuel" } }); // the operator corrects this key meanwhile
+    return "";
+  };
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" }),
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+  });
+  assert.equal(await people.ensure({ email: "sam@corp.test", access: "collaborator" }), false);
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "samuel", "the operator's link");
+  assert.deepEqual(boundStore(bound).read().people, { "sam@corp.test": "samuel" });
+  assert.deepEqual(boundStore(bound).read().pending, {}, "its intent is cleared");
+});
+
+test("people: a bound file that stops parsing (a hand edit's typo, an editor mid-write) keeps the links already read, until it parses again", async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pass-people-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bound = path.join(dir, "bound.json");
+  const listed = [];
+  const run = async (args) =>
+    args[2] === "list"
+      ? JSON.stringify({ humans: listed.map((entityId) => ({ entityId })) })
+      : (listed.push(args[3]), "");
+  const lines = [];
+  const people = createPeople({
+    personOf: (v) => ({ key: v.email, id: v.email.split("@")[0], displayName: "S" }),
+    boundFile: bound,
+    run,
+    canAdd: () => true,
+    log: (l) => lines.push(l),
+  });
+  assert.equal(await people.ensure({ email: "sam@corp.test", access: "collaborator" }), true);
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "sam");
+  const touch = (s) => {
+    fs.writeFileSync(bound, s);
+    const at = new Date(Date.now() + (touch.n = (touch.n ?? 0) + 5_000));
+    fs.utimesSync(bound, at, at);
+  };
+  touch('{ "people": { "sam@corp.test": "sam", } }'); // a trailing comma
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "sam", "still the person already read");
+  assert.equal(lines.filter((l) => /doesn't parse/.test(l)).length, 1, "said once");
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "sam");
+  assert.equal(lines.filter((l) => /doesn't parse/.test(l)).length, 1, "not on every request");
+  touch(JSON.stringify({ people: { "sam@corp.test": "samuel" } })); // fixed, with a correction
+  assert.equal(people.personOf({ email: "sam@corp.test" }), "samuel", "read again once it parses");
+});

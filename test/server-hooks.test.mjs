@@ -23,6 +23,7 @@ import {
   viewerOf,
   viewerSocketFrom,
   viewerAdmission,
+  personHeaderFrom,
   stripClientIdentity,
   VIEWER_HEADER,
 } from "../tools/server-hooks.mjs";
@@ -1385,5 +1386,115 @@ test("the owner socket: an upgrade goes to the caller's upgrade handler when one
   assert.equal(
     (await overSocket(s2, "GET", "/terminal/ws", {}, { upgradeTo: "websocket" })).status,
     400,
+  );
+});
+
+test("a person header the viewer socket can't use turns the socket off at boot, in one line, instead of a 503 on every request", () => {
+  const at = { STUDIO_VIEWER_SOCKET: "/x/v.sock" };
+  for (const bad of ["x-openrig-conversation", "host", "x-openrig-identity", "x_person"]) {
+    const v = viewerSocketFrom({ config: {}, env: { ...at, OPENRIG_STUDIO_IDENTITY_HEADER: bad } });
+    assert.ok(v?.off, `${bad}: off with why`);
+    assert.match(
+      v.off,
+      new RegExp(`the runtime still reads "${bad}" as the person header, as configured$`),
+      `${bad}: says the runtime still uses it`,
+    );
+    assert.equal(v.path, undefined);
+  }
+  assert.deepEqual(
+    viewerSocketFrom({
+      config: {},
+      env: { ...at, OPENRIG_STUDIO_IDENTITY_HEADER: "X-OpenRig-Person " },
+    }),
+    { path: "/x/v.sock" },
+    "a header of its own still serves",
+  );
+});
+
+test("with a viewer socket named, the loopback port strips the person header the runtime trusts, whatever its spelling; never an ordinary header", async (t) => {
+  assert.equal(
+    personHeaderFrom({ OPENRIG_STUDIO_IDENTITY_HEADER: " X_Person " }),
+    "x_person",
+    "trimmed and lower case, as the runtime reads it",
+  );
+  assert.equal(
+    personHeaderFrom({ OPENRIG_STUDIO_IDENTITY_HEADER: "Host" }),
+    null,
+    "an ordinary header is never stripped",
+  );
+  assert.equal(personHeaderFrom({}), null);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "phx-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  // x_person: the viewer socket is off (above), yet the runtime still reads x_person as the person; the loopback port drops a client's copy.
+  const hooks = await loadServerHooks({
+    config: {},
+    env: { STUDIO_VIEWER_SOCKET: "/x/v.sock", OPENRIG_STUDIO_IDENTITY_HEADER: "x_person" },
+    studioDir: dir,
+    ctx: { log: () => {} },
+    ports: () => [8890],
+  });
+  const r = {
+    headers: { host: "127.0.0.1:8890", x_person: "mallory" },
+    headersDistinct: { host: ["127.0.0.1:8890"], x_person: ["mallory"] },
+    rawHeaders: ["Host", "127.0.0.1:8890", "x_person", "mallory"],
+  };
+  let admitted = false;
+  hooks.admission.http(r, null, () => (admitted = true));
+  assert.ok(admitted);
+  assert.equal(r.headers.x_person, undefined, "a client's x_person never reaches the runtime");
+});
+
+test("the owner socket's private bind name fits beside any socket path that fits: closing it never removes a replacement's socket", async (t) => {
+  // Each socket path is exactly 100 bytes: "v.sock" in a 93-byte folder (".<pid><4>.sock" wouldn't fit), and at the boundary the
+  // shortest names it accepts, "ab" in a 97-byte folder (room for ".x" only) and "v" in a 98-byte folder (room for one character).
+  for (const base of ["v.sock", "ab", "v"]) {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "osl-"));
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const pad = 100 - 1 - Buffer.byteLength(base) - Buffer.byteLength(root) - 1;
+    assert.ok(pad > 0);
+    const dir = path.join(root, "d".repeat(pad));
+    fs.mkdirSync(dir, { mode: 0o700 });
+    const sock = path.join(dir, base);
+    assert.equal(Buffer.byteLength(sock), 100, base);
+    const answer = () =>
+      new Promise((r) =>
+        http.get({ socketPath: sock, path: "/" }, (res) => {
+          let x = "";
+          res.on("data", (d) => (x += d));
+          res.on("end", () => r(x));
+        }),
+      );
+    const a = await listenOwnerSocket(sock, (_q, s) => s.end("a"));
+    assert.equal(await answer(), "a", base);
+    // The path taken over by a second listener while the first is still open: the first's close leaves the second's socket alone.
+    fs.unlinkSync(sock);
+    const b = await listenOwnerSocket(sock, (_q, s) => s.end("b"));
+    t.after(() => b.close());
+    a.close();
+    await delay(50);
+    assert.ok(fs.existsSync(sock), `${base}: the replacement's socket is still there`);
+    assert.equal(await answer(), "b", base);
+    assert.deepEqual(fs.readdirSync(dir).sort(), [base], `${base}: no private name left behind`);
+  }
+});
+
+test("the viewer socket serves with the SDK's own server: a viewer header a host adds after many filler headers still arrives", async (t) => {
+  const f = fixture(t);
+  const vdir = path.join(path.dirname(f.studio), "v");
+  fs.mkdirSync(vdir, { mode: 0o700 });
+  const sock = path.join(vdir, "viewer.sock");
+  const s = await f.start(
+    {},
+    { STUDIO_VIEWER_SOCKET: sock, OPENRIG_STUDIO_IDENTITY_HEADER: "x-openrig-person" },
+  );
+  await s.ready();
+  for (let i = 0; i < 100 && !fs.existsSync(sock); i++) await delay(20);
+  const filler = Object.fromEntries(Array.from({ length: 1100 }, (_, i) => [`x-f${i}`, "1"]));
+  const viewer = JSON.stringify({ email: "ada@example.test", owner: true });
+  const r = await overSocket(sock, "GET", "/api/echo", { ...filler, [VIEWER_HEADER]: viewer });
+  assert.equal(r.status, 200, r.body);
+  assert.equal(
+    JSON.parse(JSON.parse(r.body).headers["x-openrig-identity"]).email,
+    "ada@example.test",
   );
 });
